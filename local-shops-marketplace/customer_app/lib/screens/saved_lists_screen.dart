@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -7,6 +8,7 @@ import '../core/models.dart';
 import '../core/providers.dart';
 import '../core/texts.dart';
 import '../widgets/common.dart';
+import '../widgets/product_card.dart';
 
 class SavedListsScreen extends ConsumerStatefulWidget {
   const SavedListsScreen({this.createOnOpen = false, super.key});
@@ -61,13 +63,30 @@ class _SavedListsScreenState extends ConsumerState<SavedListsScreen> {
                   )
               as Map<String, dynamic>;
       ref.invalidate(savedListsProvider);
-      if (mounted) context.go('/lists/${response['id']}');
+      if (mounted) context.push('/lists/${response['id']}');
     } on ApiException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(error.message)));
       }
     }
+  }
+
+  Future<void> _joinList() async {
+    final code = await showDialog<String>(
+      context: context,
+      builder: (context) => const _JoinDialog(),
+    );
+    if (code == null || !mounted) return;
+    await tryAction(context, () async {
+      final list =
+          await ref
+                  .read(apiClientProvider)
+                  .post('/lists/join', body: {'code': code})
+              as Map<String, dynamic>;
+      ref.invalidate(savedListsProvider);
+      if (mounted) context.push('/lists/${list['id']}');
+    });
   }
 
   @override
@@ -79,6 +98,15 @@ class _SavedListsScreenState extends ConsumerState<SavedListsScreen> {
         title: Text(
           localizedText('Saved lists', 'मेरी लिस्टें', useHindi: useHindi),
         ),
+        actions: [
+          TextButton.icon(
+            onPressed: _joinList,
+            icon: const Icon(Icons.group_add_outlined),
+            label: Text(
+              localizedText('Family code', 'परिवार कोड', useHindi: useHindi),
+            ),
+          ),
+        ],
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _createList,
@@ -130,14 +158,28 @@ class _SavedListsScreenState extends ConsumerState<SavedListsScreen> {
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       subtitle: Text(
-                        localizedText(
-                          '${list.items.length} items',
-                          '${list.items.length} सामान',
-                          useHindi: useHindi,
-                        ),
+                        [
+                          localizedText(
+                            '${list.items.length} items',
+                            '${list.items.length} सामान',
+                            useHindi: useHindi,
+                          ),
+                          if (!list.isOwner)
+                            localizedText(
+                              'from ${list.ownerName}',
+                              '${list.ownerName} की लिस्ट',
+                              useHindi: useHindi,
+                            )
+                          else if (list.shareCode != null)
+                            localizedText(
+                              'shared with family',
+                              'परिवार के साथ',
+                              useHindi: useHindi,
+                            ),
+                        ].join(' · '),
                       ),
                       trailing: const Icon(Icons.chevron_right),
-                      onTap: () => context.go('/lists/${list.id}'),
+                      onTap: () => context.push('/lists/${list.id}'),
                     ),
                   );
                 },
@@ -175,15 +217,16 @@ class SavedListDetailScreen extends ConsumerWidget {
   Future<void> _deleteList(
     BuildContext context,
     WidgetRef ref,
-    bool useHindi,
-  ) async {
+    bool useHindi, {
+    required bool isOwner,
+  }) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(
           localizedText(
-            'Delete this list?',
-            'यह लिस्ट मिटाएँ?',
+            isOwner ? 'Delete this list?' : 'Leave this family list?',
+            isOwner ? 'यह लिस्ट मिटाएँ?' : 'परिवार की यह लिस्ट छोड़ें?',
             useHindi: useHindi,
           ),
         ),
@@ -196,7 +239,13 @@ class SavedListDetailScreen extends ConsumerWidget {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(localizedText('Delete', 'मिटाएँ', useHindi: useHindi)),
+            child: Text(
+              localizedText(
+                isOwner ? 'Delete' : 'Leave',
+                isOwner ? 'मिटाएँ' : 'छोड़ें',
+                useHindi: useHindi,
+              ),
+            ),
           ),
         ],
       ),
@@ -299,15 +348,39 @@ class SavedListDetailScreen extends ConsumerWidget {
             ),
             icon: const Icon(Icons.storefront_outlined),
           ),
-          IconButton(
-            tooltip: localizedText(
-              'Delete list',
-              'लिस्ट मिटाएँ',
-              useHindi: useHindi,
+          if (savedList.valueOrNull case final list?) ...[
+            if (list.isOwner)
+              IconButton(
+                tooltip: localizedText(
+                  'Share with family',
+                  'परिवार के साथ बाँटें',
+                  useHindi: useHindi,
+                ),
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (context) => _ShareDialog(listId: list.id),
+                ),
+                icon: const Icon(Icons.group_add_outlined),
+              ),
+            IconButton(
+              tooltip: list.isOwner
+                  ? localizedText(
+                      'Delete list',
+                      'लिस्ट मिटाएँ',
+                      useHindi: useHindi,
+                    )
+                  : localizedText(
+                      'Leave list',
+                      'लिस्ट छोड़ें',
+                      useHindi: useHindi,
+                    ),
+              onPressed: () =>
+                  _deleteList(context, ref, useHindi, isOwner: list.isOwner),
+              icon: Icon(
+                list.isOwner ? Icons.delete_outline : Icons.logout_rounded,
+              ),
             ),
-            onPressed: () => _deleteList(context, ref, useHindi),
-            icon: const Icon(Icons.delete_outline),
-          ),
+          ],
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -360,7 +433,7 @@ class SavedListDetailScreen extends ConsumerWidget {
                         '$quantity ${item.unit}'
                         '${item.brandPreference == null ? '' : ' · ${item.brandPreference}'}',
                       ),
-                      leading: ProductIcon(name: item.name, size: 44),
+                      leading: ProductPicture(name: item.name, size: 44),
                       trailing: Wrap(
                         children: [
                           IconButton(
@@ -485,9 +558,7 @@ class _ItemDialogState extends State<_ItemDialog> {
   late final _brand = TextEditingController(
     text: widget.existing?.brandPreference ?? '',
   );
-  late String _unit = _units.contains(widget.existing?.unit)
-      ? widget.existing!.unit
-      : 'piece';
+  late String _unit = widget.existing?.unit ?? 'piece';
   late bool _allowSubstitution = widget.existing?.allowSubstitution ?? true;
 
   @override
@@ -572,7 +643,8 @@ class _ItemDialogState extends State<_ItemDialog> {
                           useHindi: useHindi,
                         ),
                       ),
-                      items: _units
+                      // Keep units such as loaf or strip selectable.
+                      items: {..._units, _unit}
                           .map(
                             (unit) => DropdownMenuItem(
                               value: unit,
@@ -633,8 +705,150 @@ class _ItemDialogState extends State<_ItemDialog> {
               'allow_substitution': _allowSubstitution,
             });
           },
-          child: Text(localizedText('Save', 'सेव करें', useHindi: useHindi)),
+          child: Text(localizedText('Save', 'सहेजें', useHindi: useHindi)),
         ),
+      ],
+    );
+  }
+}
+
+class _JoinDialog extends ConsumerStatefulWidget {
+  const _JoinDialog();
+
+  @override
+  ConsumerState<_JoinDialog> createState() => _JoinDialogState();
+}
+
+class _JoinDialogState extends ConsumerState<_JoinDialog> {
+  final _code = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _code.dispose();
+    super.dispose();
+  }
+
+  void _join() {
+    if (_code.text.trim().length < 6) {
+      setState(
+        () => _error = ref.trNow('Enter the full code.', 'पूरा कोड लिखें।'),
+      );
+      return;
+    }
+    Navigator.pop(context, _code.text.trim());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tr = ref.tr;
+    return AlertDialog(
+      title: Text(tr('Join a family list', 'परिवार की लिस्ट से जुड़ें')),
+      content: TextField(
+        controller: _code,
+        autofocus: true,
+        maxLength: 12,
+        textCapitalization: TextCapitalization.characters,
+        decoration: InputDecoration(
+          labelText: tr('Family code', 'परिवार कोड'),
+          errorText: _error,
+        ),
+        onSubmitted: (_) => _join(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('Cancel', 'रद्द करें')),
+        ),
+        FilledButton(onPressed: _join, child: Text(tr('Join', 'जुड़ें'))),
+      ],
+    );
+  }
+}
+
+class _ShareDialog extends ConsumerStatefulWidget {
+  const _ShareDialog({required this.listId});
+
+  final int listId;
+
+  @override
+  ConsumerState<_ShareDialog> createState() => _ShareDialogState();
+}
+
+class _ShareDialogState extends ConsumerState<_ShareDialog> {
+  bool _isBusy = false;
+
+  Future<void> _run(Future<void> Function() action) async {
+    setState(() => _isBusy = true);
+    await tryAction(context, action);
+    if (!mounted) return;
+    ref.invalidate(savedListProvider(widget.listId));
+    ref.invalidate(savedListsProvider);
+    setState(() => _isBusy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tr = ref.tr;
+    final api = ref.read(apiClientProvider);
+    final list = ref.watch(savedListProvider(widget.listId)).valueOrNull;
+    final code = list?.shareCode;
+    return AlertDialog(
+      title: Text(tr('Share with family', 'परिवार के साथ बाँटें')),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            code == null
+                ? tr(
+                    'Make a code. Anyone with it can see and change this list.',
+                    'कोड बनाएँ। जिसके पास कोड होगा वह लिस्ट देख और बदल सकेगा।',
+                  )
+                : tr(
+                    'In their app: Lists → Family code',
+                    'उनके ऐप में: लिस्ट → परिवार कोड',
+                  ),
+          ),
+          if (code != null) ...[
+            const SizedBox(height: 12),
+            SelectableText(
+              code,
+              style: Theme.of(context).textTheme.headlineSmall
+                  ?.copyWith(fontWeight: FontWeight.w900, letterSpacing: 3),
+            ),
+            Text('${tr('People joined', 'जुड़े लोग')}: ${list!.memberCount}'),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('Close', 'बंद करें')),
+        ),
+        if (code == null)
+          FilledButton(
+            onPressed: _isBusy || list == null
+                ? null
+                : () => _run(() => api.post('/lists/${widget.listId}/share')),
+            child: Text(tr('Make code', 'कोड बनाएँ')),
+          )
+        else ...[
+          TextButton(
+            onPressed: _isBusy
+                ? null
+                : () => _run(() => api.delete('/lists/${widget.listId}/share')),
+            child: Text(tr('Stop sharing', 'बाँटना बंद करें')),
+          ),
+          FilledButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: code));
+              if (context.mounted) {
+                showMessage(context, tr('Code copied.', 'कोड कॉपी हो गया।'));
+              }
+            },
+            child: Text(tr('Copy', 'कॉपी करें')),
+          ),
+        ],
       ],
     );
   }

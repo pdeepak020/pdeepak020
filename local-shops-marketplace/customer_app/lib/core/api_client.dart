@@ -41,6 +41,10 @@ class ApiClient {
   Future<dynamic> post(String path, {Object? body}) =>
       _request('POST', path, body: body);
 
+  /// Posts with a token that isn't saved as this device's session.
+  Future<dynamic> postAs(String token, String path, {Object? body}) =>
+      _request('POST', path, body: body, asToken: token);
+
   Future<dynamic> patch(String path, {Object? body}) =>
       _request('PATCH', path, body: body);
 
@@ -54,13 +58,14 @@ class ApiClient {
     String path, {
     Object? body,
     Map<String, String>? query,
+    String? asToken,
   }) async {
     final normalizedPath = path.startsWith('/') ? path : '/$path';
     final uri = Uri.parse('$baseUrl$normalizedPath')
         .replace(queryParameters: query);
     final request = http.Request(method, uri)
       ..headers['Accept'] = 'application/json';
-    final token = await readToken();
+    final token = asToken ?? await readToken();
     if (token != null && token.isNotEmpty) {
       request.headers['Authorization'] = 'Bearer $token';
     }

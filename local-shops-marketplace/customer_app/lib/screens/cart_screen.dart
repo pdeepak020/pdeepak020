@@ -6,39 +6,14 @@ import '../core/api_client.dart';
 import '../core/models.dart';
 import '../core/providers.dart';
 import '../core/texts.dart';
+import '../widgets/budget.dart';
+import '../widgets/cart_deals.dart';
 import '../widgets/common.dart';
+import '../widgets/product_card.dart';
+import '../widgets/quantity_stepper.dart';
 
 class CartScreen extends ConsumerWidget {
   const CartScreen({super.key});
-
-  Future<void> _changeQuantity(
-    BuildContext context,
-    WidgetRef ref,
-    CartLine item,
-    int quantity,
-  ) async {
-    try {
-      if (quantity < 1) {
-        await ref
-            .read(apiClientProvider)
-            .delete('/cart/items/${item.productId}');
-      } else {
-        await ref
-            .read(apiClientProvider)
-            .patch(
-              '/cart/items/${item.productId}',
-              body: {'quantity': quantity},
-            );
-      }
-      ref.invalidate(cartProvider);
-    } on ApiException catch (error) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.message)));
-      }
-      ref.invalidate(cartProvider);
-    }
-  }
 
   Future<void> _clearCart(
     BuildContext context,
@@ -138,244 +113,215 @@ class CartScreen extends ConsumerWidget {
           return Column(
             children: [
               Expanded(
-                child: ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
-                  itemCount: value.items.length,
-                  separatorBuilder: (context, index) =>
-                      const SizedBox(height: 8),
-                  itemBuilder: (context, index) {
-                    final item = value.items[index];
-                    return Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                ProductIcon(name: item.productName, size: 52),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        item.productName,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .titleMedium
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w800,
-                                            ),
-                                      ),
-                                      Text(
-                                        '${item.shopName} · ${item.brand}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                IconButton(
-                                  tooltip: localizedText(
-                                    'Remove item',
-                                    'सामान हटाएँ',
-                                    useHindi: useHindi,
-                                  ),
-                                  onPressed: () =>
-                                      _changeQuantity(context, ref, item, 0),
-                                  icon: const Icon(Icons.close),
-                                ),
-                              ],
-                            ),
-                            if (!item.isAvailable)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 6),
-                                child: Text(
-                                  localizedText(
-                                    'Stock changed — please remove or adjust this item.',
-                                    'स्टॉक बदल गया — सामान हटाएँ या मात्रा घटाएँ।',
-                                    useHindi: useHindi,
-                                  ),
-                                  style: TextStyle(
-                                    color: Theme.of(context).colorScheme.error,
-                                  ),
-                                ),
-                              ),
-                            const SizedBox(height: 12),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    '${formatRupees(item.unitPricePaise)} / ${item.unit}',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium,
-                                  ),
-                                ),
-                                Container(
-                                  decoration: BoxDecoration(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .surfaceContainerLow,
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      IconButton(
-                                        visualDensity: VisualDensity.compact,
-                                        tooltip: localizedText(
-                                          'Decrease quantity',
-                                          'मात्रा घटाएँ',
-                                          useHindi: useHindi,
-                                        ),
-                                        onPressed: () => _changeQuantity(
-                                          context,
-                                          ref,
-                                          item,
-                                          item.quantity - 1,
-                                        ),
-                                        icon: const Icon(Icons.remove_rounded),
-                                      ),
-                                      Text(
-                                        '${item.quantity}',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .titleMedium
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w800,
-                                            ),
-                                      ),
-                                      IconButton(
-                                        visualDensity: VisualDensity.compact,
-                                        tooltip: localizedText(
-                                          'Increase quantity',
-                                          'मात्रा बढ़ाएँ',
-                                          useHindi: useHindi,
-                                        ),
-                                        onPressed:
-                                            item.quantity >=
-                                                item.availableQuantity
-                                            ? null
-                                            : () => _changeQuantity(
-                                                context,
-                                                ref,
-                                                item,
-                                                item.quantity + 1,
-                                              ),
-                                        icon: const Icon(Icons.add_rounded),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: Padding(
-                                padding: const EdgeInsets.only(top: 6),
-                                child: Text(
-                                  '${localizedText('Item total', 'कुल', useHindi: useHindi)}: ${formatRupees(item.lineTotalPaise)}',
-                                  style: Theme.of(context).textTheme.titleSmall
-                                      ?.copyWith(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .primary,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              SafeArea(
-                top: false,
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surface,
-                    border: Border(
-                      top: BorderSide(
-                        color: Theme.of(context).colorScheme.outlineVariant,
-                      ),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
+                  children: [
+                    CartDealsCard(cart: value),
+                    const SizedBox(height: 14),
+                    for (final lines in value.byShop.values) ...[
+                      _ShopLines(lines: lines),
+                      const SizedBox(height: 12),
+                    ],
+                    _Bill(cart: value),
+                    BudgetNotice(
+                      totalPaise: value.subtotalPaise + value.deliveryPaise,
                     ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              localizedText(
-                                'Items subtotal',
-                                'सामान का कुल',
-                                useHindi: useHindi,
-                              ),
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                          ),
-                          Text(
-                            formatRupees(value.subtotalPaise),
-                            style: Theme.of(context).textTheme.titleLarge
-                                ?.copyWith(fontWeight: FontWeight.w800),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
+                    TextButton.icon(
+                      onPressed: () => context.go('/shops'),
+                      icon: const Icon(Icons.add_rounded),
+                      label: Text(
                         localizedText(
-                          'Stock and final prices are checked again before your order is sent.',
-                          'ऑर्डर भेजने से पहले स्टॉक और दाम दोबारा जाँचे जाएँगे।',
+                          'Add more items',
+                          'और सामान जोड़ें',
                           useHindi: useHindi,
                         ),
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodySmall,
                       ),
-                      const SizedBox(height: 10),
-                      FilledButton.icon(
-                        onPressed: value.items.any((item) => !item.isAvailable)
-                            ? null
-                            : () => context.go('/checkout'),
-                        icon: const Icon(Icons.arrow_forward_rounded),
-                        label: Text(
-                          localizedText(
-                            'Continue to checkout',
-                            'ऑर्डर आगे बढ़ाएँ',
-                            useHindi: useHindi,
-                          ),
-                        ),
+                    ),
+                  ],
+                ),
+              ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surface,
+                  border: Border(
+                    top: BorderSide(
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                    ),
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(54),
+                    ),
+                    onPressed: value.items.any((item) => !item.isAvailable)
+                        ? null
+                        : () => context.push('/checkout'),
+                    child: FittedBox(
+                      child: Text(
+                        '${localizedText('Order now', 'ऑर्डर करें', useHindi: useHindi)}'
+                        ' · ${formatRupees(value.subtotalPaise + value.deliveryPaise)}',
                       ),
-                      OutlinedButton.icon(
-                        onPressed: () => context.go('/shops'),
-                        icon: const Icon(Icons.storefront_outlined),
-                        label: Text(
-                          localizedText(
-                            'Keep shopping',
-                            'खरीदारी जारी रखें',
-                            useHindi: useHindi,
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+/// The items bought from one shop.
+class _ShopLines extends ConsumerWidget {
+  const _ShopLines({required this.lines});
+
+  final List<CartLine> lines;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tr = ref.tr;
+    final text = Theme.of(context).textTheme;
+    final colors = Theme.of(context).colorScheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.storefront_rounded, size: 20, color: colors.primary),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    lines.first.shopName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.titleSmall,
+                  ),
+                ),
+              ],
+            ),
+            for (final line in lines)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  children: [
+                    ProductPicture(
+                      name: line.productName,
+                      imageUrl: line.imageUrl,
+                      size: MediaQuery.sizeOf(context).width < 360 ? 40 : 54,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${brandLabel(line.brand, tr)} ${line.productName}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.labelLarge?.copyWith(height: 1.25),
+                          ),
+                          Text(
+                            line.packSize.isEmpty
+                                ? '1 ${line.unit}'
+                                : line.packSize,
+                            style: text.bodySmall,
+                          ),
+                          if (!line.isAvailable)
+                            Text(
+                              tr(
+                                'Only ${line.availableQuantity} left. Lower the quantity.',
+                                'सिर्फ़ ${line.availableQuantity} बचे हैं। मात्रा घटाएँ।',
+                              ),
+                              style: text.labelSmall?.copyWith(
+                                color: colors.error,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        QuantityStepper(
+                          productId: line.productId,
+                          productName: '${line.brand} ${line.productName}',
+                          stock: line.availableQuantity,
+                        ),
+                        Text(
+                          formatRupees(line.lineTotalPaise),
+                          style: text.labelLarge,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Bill extends ConsumerWidget {
+  const _Bill({required this.cart});
+
+  final ShoppingCart cart;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tr = ref.tr;
+    final text = Theme.of(context).textTheme;
+    final shops = cart.byShop.length;
+    Widget row(String label, int paise, {TextStyle? style}) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: style)),
+          Text(formatRupees(paise), style: style),
+        ],
+      ),
+    );
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            row(tr('Items', 'सामान'), cart.subtotalPaise),
+            row(
+              shops == 1
+                  ? tr('Delivery', 'डिलीवरी')
+                  : tr(
+                      'Delivery from $shops shops',
+                      '$shops दुकानों से डिलीवरी',
+                    ),
+              cart.deliveryPaise,
+            ),
+            const Divider(),
+            row(
+              tr('You pay', 'आप देंगे'),
+              cart.subtotalPaise + cart.deliveryPaise,
+              style: text.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              tr(
+                'We check price and stock again before ordering.',
+                'ऑर्डर से पहले दाम और स्टॉक फिर जाँचेंगे।',
+              ),
+              style: text.bodySmall,
+            ),
+          ],
+        ),
       ),
     );
   }

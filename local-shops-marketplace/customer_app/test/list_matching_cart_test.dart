@@ -35,9 +35,8 @@ void main() {
         ),
         GoRoute(
           path: '/cart',
-          builder: (context, state) => const Scaffold(
-            body: Center(child: Text('Cart screen')),
-          ),
+          builder: (context, state) =>
+              const Scaffold(body: Center(child: Text('Cart screen'))),
         ),
       ],
     );
@@ -55,9 +54,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final addButton = find.text('Add available items to cart');
-    await tester.ensureVisible(addButton);
-    await tester.tap(addButton);
+    expect(find.text('All 2 items found'), findsOneWidget);
+    await tester.tap(find.textContaining('Add to cart'));
     await tester.pumpAndSettle();
 
     expect(apiClient.lastPath, '/cart/items/batch');
@@ -114,38 +112,39 @@ ShopComparisonResult _comparisonWithOneMatchedItem() {
     isAvailable: true,
     isSample: true,
   );
+  const match = ShopMatch(
+    shop: shop,
+    matchedItems: 2,
+    itemCount: 2,
+    completenessPercent: 100,
+    subtotalPaise: 18750,
+    missingItems: [],
+    lines: [
+      MatchedLine(
+        requestedName: 'atta',
+        requestedQuantity: 2,
+        requestedUnit: 'kg',
+        product: product,
+        productQuantity: 2,
+        lineTotalPaise: 11000,
+      ),
+      MatchedLine(
+        requestedName: 'half litre sarso tel',
+        requestedQuantity: 0.5,
+        requestedUnit: 'litre',
+        product: fractionalProduct,
+        productQuantity: 0.5,
+        lineTotalPaise: 7750,
+      ),
+    ],
+    isComplete: true,
+  );
   return const ShopComparisonResult(
     itemCount: 2,
-    bestShop: ShopMatch(
-      shop: shop,
-      matchedItems: 2,
-      itemCount: 2,
-      completenessPercent: 100,
-      subtotalPaise: 18750,
-      missingItems: [],
-      lines: [
-        MatchedLine(
-          requestedName: 'atta',
-          requestedQuantity: 2,
-          requestedUnit: 'kg',
-          product: product,
-          productQuantity: 2,
-          lineTotalPaise: 11000,
-        ),
-        MatchedLine(
-          requestedName: 'half litre sarso tel',
-          requestedQuantity: 0.5,
-          requestedUnit: 'litre',
-          product: fractionalProduct,
-          productQuantity: 0.5,
-          lineTotalPaise: 7750,
-        ),
-      ],
-      isComplete: true,
-    ),
+    bestShop: match,
     cheapestSplit: null,
     fastestNearby: null,
-    comparisons: [],
+    comparisons: [match],
     estimateNote: 'Test estimate',
   );
 }

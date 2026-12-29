@@ -2,16 +2,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import require_roles
 from app.db.session import get_db
 from app.models import (
     Address, CartItem, Checkout, Coupon, MarketplaceOrder, Notification, OrderEvent,
     OrderItem, OrderStatus, Payment, Product, Role, Shop, ShopStaff, ShoppingCart, User,
 )
+from app.api.deps import get_current_user, require_roles
 from app.schemas import (
     AddressCreate, AddressRead, CheckoutCreate, CheckoutRead, CouponQuote, CouponQuoteRead,
     NotificationRead, OrderEventRead, OrderItemRead, PaymentRead, ShopOrderDecision,
-    ShopOrderRead, ShopOrderStatusUpdate,
+    ShopOrderRead, ShopOrderStatusUpdate, SubstituteRead,
 )
 from app.services.checkout import (
     CUSTOMER_DELIVERY_FEE_PER_SHOP_PAISE,
@@ -19,7 +19,10 @@ from app.services.checkout import (
     allocate_paise,
     coupon_discount_paise,
 )
+from app.services.notify import notify_shop, notify_user as _notify
 from app.services.payments import PaymentUnavailable, payment_gateway
+from app.services.pricing import unit_price_paise
+from app.services.tracking import start_preparing
 
 router = APIRouter()
 
@@ -28,12 +31,60 @@ def _checkout_query(db: Session):
     return db.query(Checkout).options(
         selectinload(Checkout.payment),
         selectinload(Checkout.orders).selectinload(MarketplaceOrder.shop),
-        selectinload(Checkout.orders).selectinload(MarketplaceOrder.items),
+        selectinload(Checkout.orders).selectinload(MarketplaceOrder.rider),
+        selectinload(Checkout.orders).selectinload(MarketplaceOrder.items)
+        .selectinload(OrderItem.substitute),
         selectinload(Checkout.orders).selectinload(MarketplaceOrder.events),
     )
 
 
+def lock_order_checkout(db: Session, order_id: int) -> None:
+    """Lock the parent checkout first so sibling orders change one at a time.
+
+    Without this, two shops confirming together each see the other as pending
+    and the checkout never moves on. Cancelling locks the same row.
+    """
+    checkout_id = db.query(MarketplaceOrder.checkout_id).filter(
+        MarketplaceOrder.id == order_id
+    ).scalar()
+    if checkout_id is not None:
+        db.query(Checkout).filter(
+            Checkout.id == checkout_id
+        ).populate_existing().with_for_update().one()
+
+
+ASSIGNED_STATUSES = (
+    OrderStatus.confirmed, OrderStatus.packing, OrderStatus.ready, OrderStatus.picked_up,
+)
+
+
+def order_item_read(item: OrderItem) -> OrderItemRead:
+    offer = None
+    if item.substitute is not None and item.substitute_quantity and item.substitute_price_paise is not None:
+        offer = SubstituteRead(
+            product_name=item.substitute.name,
+            brand=item.substitute.brand,
+            quantity=item.substitute_quantity,
+            unit=item.substitute.unit,
+            unit_price_paise=item.substitute_price_paise,
+            line_total_paise=item.substitute_quantity * item.substitute_price_paise,
+        )
+    return OrderItemRead(
+        id=item.id,
+        product_id=item.product_id,
+        product_name=item.product_name,
+        brand=item.brand,
+        quantity=item.quantity,
+        unit=item.unit,
+        unit_price_paise=item.unit_price_paise,
+        line_total_paise=round(item.quantity * item.unit_price_paise),
+        is_packed=item.is_packed,
+        substitute=offer,
+    )
+
+
 def _serialize_shop_order(order: MarketplaceOrder) -> ShopOrderRead:
+    show_rider = order.rider is not None and order.status in ASSIGNED_STATUSES
     return ShopOrderRead(
         id=order.id,
         shop_id=order.shop_id or 0,
@@ -45,16 +96,11 @@ def _serialize_shop_order(order: MarketplaceOrder) -> ShopOrderRead:
         shop_delivery_contribution_paise=order.shop_delivery_contribution_paise,
         total_paise=order.total_paise,
         rejection_reason=order.rejection_reason,
-        items=[
-            OrderItemRead(
-                product_name=item.product_name,
-                quantity=item.quantity,
-                unit=item.unit,
-                unit_price_paise=item.unit_price_paise,
-                line_total_paise=round(item.quantity * item.unit_price_paise),
-            )
-            for item in order.items
-        ],
+        rider_name=order.rider.full_name if show_rider else None,
+        rider_phone=order.rider.phone if show_rider else None,
+        invoice_number=order.invoice_number,
+        ready_by=order.ready_by,
+        items=[order_item_read(item) for item in order.items],
         events=[
             OrderEventRead(
                 status=event.status,
@@ -103,10 +149,6 @@ def _owned_checkout(
     return checkout
 
 
-def _notify(db: Session, customer_id: int, title: str, body: str) -> None:
-    db.add(Notification(user_id=customer_id, title=title, body=body))
-
-
 def _add_order_event(order: MarketplaceOrder, message: str) -> None:
     order.events.append(OrderEvent(
         status=order.status.value,
@@ -141,6 +183,8 @@ def _restore_checkout_stock(db: Session, orders: list[MarketplaceOrder]) -> None
 def _shop_order_for_user(
     db: Session, order_id: int, user: User, lock: bool = False
 ) -> MarketplaceOrder:
+    if lock:
+        lock_order_checkout(db, order_id)
     query = db.query(MarketplaceOrder).options(
         selectinload(MarketplaceOrder.items),
         selectinload(MarketplaceOrder.events),
@@ -148,7 +192,7 @@ def _shop_order_for_user(
         selectinload(MarketplaceOrder.checkout).selectinload(Checkout.orders),
     ).filter(MarketplaceOrder.id == order_id, MarketplaceOrder.checkout_id.is_not(None))
     if lock:
-        query = query.with_for_update()
+        query = query.populate_existing().with_for_update()
     order = query.one_or_none()
     if order is None or order.shop is None:
         raise HTTPException(status_code=404, detail="We couldn't find that shop order.")
@@ -229,25 +273,63 @@ def create_address(
     return address
 
 
-def _active_coupon(db: Session, code: str | None) -> Coupon | None:
+def _active_coupon(
+    db: Session, code: str | None, user: User, lock: bool = False
+) -> Coupon | None:
     if code is None or not code.strip():
         return None
-    coupon = db.query(Coupon).filter(
+    query = db.query(Coupon).filter(
         Coupon.code == code.strip().upper(),
         Coupon.is_active.is_(True),
-    ).one_or_none()
+        or_(Coupon.user_id.is_(None), Coupon.user_id == user.id),
+    )
+    if lock:
+        query = query.with_for_update()
+    coupon = query.one_or_none()
     if coupon is None:
         raise HTTPException(status_code=422, detail="That coupon isn't valid. Check the code and try again.")
+    if coupon.max_uses is not None and coupon.used_count >= coupon.max_uses:
+        raise HTTPException(status_code=422, detail="That coupon has already been used.")
     return coupon
+
+
+def _release_coupon(db: Session, checkout: Checkout) -> None:
+    """Give a limited coupon back when its order is cancelled."""
+    if checkout.coupon_code:
+        db.query(Coupon).filter(
+            Coupon.code == checkout.coupon_code, Coupon.used_count > 0
+        ).update({Coupon.used_count: Coupon.used_count - 1}, synchronize_session=False)
+
+
+def recalculate_checkout(db: Session, checkout: Checkout) -> None:
+    """Rebuild every total after an item changes, so all parts still add up."""
+    orders = list(checkout.orders)
+    subtotals = [
+        sum(round(item.quantity * item.unit_price_paise) for item in order.items)
+        for order in orders
+    ]
+    coupon = db.query(Coupon).filter(
+        Coupon.code == checkout.coupon_code
+    ).one_or_none() if checkout.coupon_code else None
+    discount = coupon_discount_paise(coupon, sum(subtotals)) if coupon else 0
+    for order, subtotal, share in zip(orders, subtotals, allocate_paise(discount, subtotals)):
+        order.subtotal_paise = subtotal
+        order.discount_paise = share
+        order.total_paise = subtotal - share + order.delivery_fee_paise
+    checkout.subtotal_paise = sum(subtotals)
+    checkout.discount_paise = discount
+    checkout.total_paise = sum(order.total_paise for order in orders)
+    if checkout.payment is not None and checkout.payment.status == "due":
+        checkout.payment.amount_paise = checkout.total_paise
 
 
 @router.post("/coupons/quote", response_model=CouponQuoteRead)
 def quote_coupon(
     payload: CouponQuote,
-    _user: User = Depends(require_roles(Role.customer)),
+    user: User = Depends(require_roles(Role.customer)),
     db: Session = Depends(get_db),
 ):
-    coupon = _active_coupon(db, payload.code)
+    coupon = _active_coupon(db, payload.code, user)
     if coupon is None:
         raise HTTPException(status_code=422, detail="Enter a coupon code to check it.")
     if payload.subtotal_paise < coupon.minimum_subtotal_paise:
@@ -317,11 +399,14 @@ def create_checkout(
         grouped.setdefault(products_by_id[row.product_id].shop_id, []).append(row)
     shop_ids = sorted(grouped)
     shop_subtotals = [
-        sum(products_by_id[row.product_id].price_paise * row.quantity for row in grouped[shop_id])
+        sum(
+            unit_price_paise(products_by_id[row.product_id], row.quantity) * row.quantity
+            for row in grouped[shop_id]
+        )
         for shop_id in shop_ids
     ]
     subtotal = sum(shop_subtotals)
-    coupon = _active_coupon(db, payload.coupon_code)
+    coupon = _active_coupon(db, payload.coupon_code, user, lock=True)
     discount = coupon_discount_paise(coupon, subtotal) if coupon else 0
     if coupon and subtotal < coupon.minimum_subtotal_paise:
         minimum = coupon.minimum_subtotal_paise // 100
@@ -329,6 +414,8 @@ def create_checkout(
             status_code=422,
             detail=f"Add items worth at least ₹{minimum} to use this coupon.",
         )
+    if coupon:
+        coupon.used_count += 1
     customer_delivery_fee = CUSTOMER_DELIVERY_FEE_PER_SHOP_PAISE * len(shop_ids)
     shop_contribution = SHOP_DELIVERY_CONTRIBUTION_PER_SHOP_PAISE * len(shop_ids)
     total = subtotal - discount + customer_delivery_fee
@@ -377,11 +464,17 @@ def create_checkout(
                 product_id=product.id,
                 shop_id=product.shop_id,
                 product_name=product.name,
+                brand=product.brand,
                 quantity=row.quantity,
                 unit=product.unit,
-                unit_price_paise=product.price_paise,
+                unit_price_paise=unit_price_paise(product, row.quantity),
+                gst_percent=product.gst_percent,
             ))
         _add_order_event(order, "Waiting for this shop to confirm availability.")
+        notify_shop(
+            db, products_by_id[grouped[shop_id][0].product_id].shop, "New order",
+            f"Order #{order.id} is waiting for your confirmation.",
+        )
     if payload.payment_method == "cod":
         db.add(Payment(
             checkout_id=checkout.id,
@@ -456,6 +549,7 @@ def pay_checkout(
     payment.transaction_ref = receipt.transaction_ref
     checkout.payment = payment
     checkout.status = "confirmed"
+    start_preparing(checkout)
     _notify(
         db,
         user.id,
@@ -481,16 +575,22 @@ def cancel_checkout(
         if checkout.payment.provider != "dev":
             raise HTTPException(status_code=409, detail="Please contact support to cancel a paid order.")
         checkout.payment.status = "refunded"
-    elif checkout.payment and checkout.payment.status == "due":
+    elif checkout.payment and checkout.payment.status in {"due", "created"}:
         checkout.payment.status = "cancelled"
     _restore_checkout_stock(db, checkout.orders)
     for order in checkout.orders:
         if order.status != OrderStatus.cancelled:
             order.status = OrderStatus.cancelled
             _add_order_event(order, "Cancelled by the customer. Available stock was restored.")
+            notify_shop(
+                db, order.shop, "Order cancelled by customer",
+                f"Order #{order.id} was cancelled. Any reserved stock is back in your inventory.",
+            )
+            if order.rider_id is not None:
+                _notify(db, order.rider_id, "Delivery cancelled",
+                        f"Order #{order.id} from {order.shop.name} was cancelled.")
     checkout.status = "cancelled"
-    if checkout.payment and checkout.payment.status == "due":
-        checkout.payment.status = "cancelled"
+    _release_coupon(db, checkout)
     _notify(db, user.id, "Order cancelled", "The order was cancelled and confirmed stock was restored.")
     db.commit()
     return _serialize_checkout(_owned_checkout(db, checkout.id, user.id))
@@ -525,6 +625,9 @@ def decide_shop_order(
                 )
                 _add_order_event(sibling, message)
         checkout.status = "cancelled"
+        if checkout.payment and checkout.payment.status == "due":
+            checkout.payment.status = "cancelled"
+        _release_coupon(db, checkout)
         _notify(
             db,
             checkout.customer_id,
@@ -533,6 +636,14 @@ def decide_shop_order(
         )
     else:
         item_rows = list(order.items)
+        if any(item.substitute_product_id is not None for item in item_rows):
+            raise HTTPException(
+                status_code=409,
+                detail="Wait for the customer to answer your replacement offer first.",
+            )
+        needed: dict[int | None, int] = {}
+        for item in item_rows:
+            needed[item.product_id] = needed.get(item.product_id, 0) + int(item.quantity)
         product_ids = sorted({row.product_id for row in item_rows if row.product_id is not None})
         products = {
             product.id: product
@@ -549,7 +660,7 @@ def decide_shop_order(
             if (
                 product is None
                 or not product.is_available
-                or product.stock_quantity < int(item.quantity)
+                or product.stock_quantity < needed[item.product_id]
             ):
                 raise HTTPException(
                     status_code=409,
@@ -564,6 +675,7 @@ def decide_shop_order(
         if all(row.status == OrderStatus.confirmed for row in checkout.orders):
             if checkout.payment_method == "cod":
                 checkout.status = "confirmed"
+                start_preparing(checkout)
                 _notify(
                     db,
                     checkout.customer_id,
@@ -606,6 +718,12 @@ def update_shop_order_status(
             detail="Order updates must follow confirmed, packing, then ready, after payment or COD confirmation.",
         )
     order.status = OrderStatus(payload.status)
+    if payload.status == "ready":
+        for item in order.items:
+            item.is_packed = True
+        if order.rider_id is not None:
+            _notify(db, order.rider_id, "Ready for pickup",
+                    f"Order #{order.id} is packed at {order.shop.name}.")
     message = "Shop is packing your items." if payload.status == "packing" else "Your items are packed and ready for pickup."
     _add_order_event(order, message)
     _notify(db, order.customer_id, "Order update", f"{order.shop.name}: {message}")
@@ -617,7 +735,7 @@ def update_shop_order_status(
 @router.get("/notifications", response_model=list[NotificationRead])
 def list_notifications(
     limit: int = Query(default=50, ge=1, le=100),
-    user: User = Depends(require_roles(Role.customer)),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     return (
@@ -632,7 +750,7 @@ def list_notifications(
 @router.patch("/notifications/{notification_id}/read", response_model=NotificationRead)
 def mark_notification_read(
     notification_id: int,
-    user: User = Depends(require_roles(Role.customer)),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     notification = db.query(Notification).filter(

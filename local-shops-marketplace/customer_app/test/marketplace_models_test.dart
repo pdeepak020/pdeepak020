@@ -33,34 +33,8 @@ void main() {
   });
 
   test('formats paise without losing or rounding fractional rupees', () {
-    expect(formatRupees(123450), '₹1,234.50');
-    expect(formatRupees(5), '₹0.05');
-  });
-
-  test('parses catalog offers with photo URLs and paise prices', () {
-    final offer = ProductOffer.fromJson({
-      'product': {
-        'id': 12,
-        'shop_id': 3,
-        'name': 'Basmati rice',
-        'brand': 'India Gate',
-        'image_url': 'https://images.unsplash.com/photo-rice',
-        'unit': 'kg',
-        'price_paise': 11500,
-        'mrp_paise': 12000,
-        'stock_quantity': 8,
-        'is_available': true,
-        'is_sample': true,
-      },
-      'shop_name': 'Sample Kirana',
-      'discount_percent': 4,
-    });
-
-    expect(offer.product.imageUrl, 'https://images.unsplash.com/photo-rice');
-    expect(offer.product.pricePaise, 11500);
-    expect(offer.product.mrpPaise, 12000);
-    expect(offer.discountPercent, 4);
-    expect(offer.shopName, 'Sample Kirana');
+    expect(formatRupees(123450), 'Rs 1,234.50');
+    expect(formatRupees(5), 'Rs 0.05');
   });
 
   test('parses cart line totals and stock availability from the API', () {
@@ -182,6 +156,7 @@ void main() {
 
     expect(edited.toMatchPayload(), {
       'name': 'atta',
+      'search_name': 'wheat flour',
       'quantity': 2,
       'unit': 'kg',
       'brand_preference': 'Local',

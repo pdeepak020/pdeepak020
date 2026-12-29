@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -11,6 +13,19 @@ class Settings(BaseSettings):
     otp_ttl_minutes: int = Field(default=5, gt=0)
     dev_otp: str = "123456"
     cors_origins: str = "http://localhost:3000"
+    # Outside services. Empty values keep the safe development fallbacks.
+    msg91_auth_key: str = ""
+    msg91_template_id: str = ""
+    payment_provider: Literal["dev", "razorpay"] = "dev"
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    razorpay_webhook_secret: str = ""
+    google_maps_api_key: str = ""
+    # "claude" lets Claude read hard lists; "off" uses only the built-in reader.
+    list_ai: Literal["off", "claude"] = "off"
+    anthropic_api_key: str = ""
+    fcm_service_account_file: str = ""
+    maintenance_interval_seconds: int = Field(default=60, ge=5)
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

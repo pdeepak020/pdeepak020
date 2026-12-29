@@ -6,6 +6,8 @@ import '../core/api_client.dart';
 import '../core/models.dart';
 import '../core/providers.dart';
 import '../core/texts.dart';
+import '../widgets/address_dialog.dart';
+import '../widgets/budget.dart';
 import '../widgets/common.dart';
 
 class CheckoutScreen extends ConsumerStatefulWidget {
@@ -54,8 +56,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
   Future<void> _addAddress(List<DeliveryAddress> existing) async {
     final values = await showDialog<Map<String, String>>(
       context: context,
-      builder: (context) =>
-          _AddressEntryDialog(useHindi: ref.read(preferencesProvider).useHindi),
+      builder: (context) => const AddressDialog(),
     );
     if (values == null) return;
     setState(() => _isBusy = true);
@@ -176,6 +177,10 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
     final useHindi = ref.watch(preferencesProvider).useHindi;
     final addresses = ref.watch(addressesProvider);
     final cart = ref.watch(cartProvider);
+    // The app has no payment screen for a live provider yet, so it offers
+    // online payment only in development mode.
+    final hasOnlinePayment =
+        ref.watch(appConfigProvider).valueOrNull?.paymentProvider != 'razorpay';
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -208,9 +213,8 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
               .map((item) => item.shopId)
               .toSet()
               .length;
-          const customerFeePerShopPaise = 1000;
           const shopSharePerShopPaise = 500;
-          final deliveryFee = shopCount * customerFeePerShopPaise;
+          final deliveryFee = shopCount * deliveryFeePerShopPaise;
           final totalPaise =
               shoppingCart.subtotalPaise - _couponDiscountPaise + deliveryFee;
           final hasUnavailableItems = shoppingCart.items.any(
@@ -219,6 +223,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
             children: [
+              const OrderSteps(current: 3),
               _SectionCard(
                 title: localizedText(
                   'Deliver to',
@@ -368,20 +373,22 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                             ),
                             icon: Icons.money_rounded,
                           ),
-                          _PaymentChoice(
-                            value: 'upi',
-                            title: 'UPI',
-                            icon: Icons.account_balance_wallet_outlined,
-                          ),
-                          _PaymentChoice(
-                            value: 'card',
-                            title: localizedText(
-                              'Card',
-                              'कार्ड',
-                              useHindi: useHindi,
+                          if (hasOnlinePayment) ...[
+                            _PaymentChoice(
+                              value: 'upi',
+                              title: 'UPI',
+                              icon: Icons.account_balance_wallet_outlined,
                             ),
-                            icon: Icons.credit_card_outlined,
-                          ),
+                            _PaymentChoice(
+                              value: 'card',
+                              title: localizedText(
+                                'Card',
+                                'कार्ड',
+                                useHindi: useHindi,
+                              ),
+                              icon: Icons.credit_card_outlined,
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -478,8 +485,8 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Text(
                           localizedText(
-                            '₹10 customer fee per shop · shops contribute ₹5 each',
-                            'हर दुकान पर ग्राहक शुल्क ₹10 · दुकान का हिस्सा ₹5',
+                            'Rs 10 customer fee per shop · shops contribute Rs 5 each',
+                            'हर दुकान पर ग्राहक शुल्क Rs 10 · दुकान का हिस्सा Rs 5',
                             useHindi: useHindi,
                           ),
                           style: Theme.of(context).textTheme.bodySmall,
@@ -500,6 +507,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                       value: formatRupees(totalPaise),
                       emphasize: true,
                     ),
+                    BudgetNotice(totalPaise: totalPaise),
                   ],
                 ),
               ),
@@ -648,109 +656,5 @@ class _BillRow extends StatelessWidget {
         ),
       ],
     ),
-  );
-}
-
-class _AddressEntryDialog extends StatefulWidget {
-  const _AddressEntryDialog({required this.useHindi});
-
-  final bool useHindi;
-
-  @override
-  State<_AddressEntryDialog> createState() => _AddressEntryDialogState();
-}
-
-class _AddressEntryDialogState extends State<_AddressEntryDialog> {
-  final _label = TextEditingController(text: 'Home');
-  final _line = TextEditingController();
-  final _area = TextEditingController(text: 'Delta 1, Greater Noida');
-
-  @override
-  void dispose() {
-    _label.dispose();
-    _line.dispose();
-    _area.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(
-      localizedText(
-        'Add delivery address',
-        'डिलीवरी का पता जोड़ें',
-        useHindi: widget.useHindi,
-      ),
-    ),
-    content: SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            controller: _label,
-            decoration: InputDecoration(
-              labelText: localizedText(
-                'Label (Home, Work)',
-                'नाम (घर, काम)',
-                useHindi: widget.useHindi,
-              ),
-            ),
-            textCapitalization: TextCapitalization.words,
-          ),
-          TextField(
-            controller: _line,
-            decoration: InputDecoration(
-              labelText: localizedText(
-                'House, street or landmark',
-                'मकान, सड़क या पहचान की जगह',
-                useHindi: widget.useHindi,
-              ),
-            ),
-            textCapitalization: TextCapitalization.sentences,
-            maxLength: 240,
-          ),
-          TextField(
-            controller: _area,
-            decoration: InputDecoration(
-              labelText: localizedText(
-                'Area',
-                'इलाका',
-                useHindi: widget.useHindi,
-              ),
-            ),
-            textCapitalization: TextCapitalization.words,
-          ),
-        ],
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: Text(
-          localizedText('Not now', 'अभी नहीं', useHindi: widget.useHindi),
-        ),
-      ),
-      FilledButton(
-        onPressed: () {
-          if (_label.text.trim().isEmpty ||
-              _line.text.trim().length < 4 ||
-              _area.text.trim().length < 2) {
-            return;
-          }
-          Navigator.pop(context, {
-            'label': _label.text.trim(),
-            'line': _line.text.trim(),
-            'area': _area.text.trim(),
-          });
-        },
-        child: Text(
-          localizedText(
-            'Save address',
-            'पता सहेजें',
-            useHindi: widget.useHindi,
-          ),
-        ),
-      ),
-    ],
   );
 }

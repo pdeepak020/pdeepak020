@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:local_shops_marketplace/core/api_client.dart';
+import 'package:local_shops_marketplace/core/models.dart';
 import 'package:local_shops_marketplace/core/providers.dart';
 import 'package:local_shops_marketplace/screens/list_builder_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -34,8 +35,21 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Read my list'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Check and edit items'), findsOneWidget);
-    expect(find.text('Find the best shops'), findsOneWidget);
+    expect(find.text('Your list · 1'), findsOneWidget);
+    expect(find.text('2 kg'), findsOneWidget);
+    // The next step is on screen without scrolling.
+    expect(find.text('Find the best deal').hitTestable(), findsOneWidget);
+    expect(find.text('Allow a similar item'), findsNothing);
+
+    await tester.tap(find.byTooltip('Increase quantity').first);
+    await tester.pumpAndSettle();
+    expect(find.text('3 kg'), findsOneWidget);
+    await tester.tap(find.byTooltip('Reduce quantity').first);
+    await tester.pumpAndSettle();
+    expect(find.text('2 kg'), findsOneWidget);
+
+    await tester.tap(find.text('Atta'));
+    await tester.pumpAndSettle();
     expect(find.text('Allow a similar item'), findsOneWidget);
 
     final quantityField = find.byWidgetPredicate(
@@ -51,6 +65,56 @@ void main() {
     tester.view.physicalSize = const Size(320, 844);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+
+    expect(find.text('Find the best deal').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the last tap on minus removes the item', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'app_language': 'en'});
+    ParsedListItem item(String name) => ParsedListItem(
+      name: name,
+      normalizedName: name,
+      quantity: 1,
+      unit: 'kg',
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: ListBuilderScreen(
+            initialMode: 'type',
+            initialItems: [item('sugar'), item('rice')],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sugar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Remove item').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Sugar'), findsNothing);
+    expect(find.text('Rice'), findsOneWidget);
+    // Rice moved into the open row; it must not open by itself.
+    expect(find.text('Allow a similar item'), findsNothing);
+  });
+
+  test('shops are searched with what the list reader understood', () {
+    const item = ParsedListItem(
+      name: 'doodh',
+      normalizedName: 'milk',
+      quantity: 1,
+    );
+    expect(item.toMatchPayload()['search_name'], 'milk');
+    expect(item.copyWith(quantity: 2).toMatchPayload()['search_name'], 'milk');
+    // Once the customer corrects the name, only their word counts.
+    expect(
+      item.copyWith(name: 'Curd').toMatchPayload().containsKey('search_name'),
+      isFalse,
+    );
   });
 }
 

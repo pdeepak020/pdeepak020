@@ -1,11 +1,11 @@
 {
-    "name": "local_shops_marketplace",
-    "short_name": "local_shops_marketplace",
+    "name": "MarketPlace",
+    "short_name": "MarketPlace",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "Order from shops near you in Greater Noida.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

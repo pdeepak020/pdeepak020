@@ -5,8 +5,14 @@ import 'package:go_router/go_router.dart';
 import '../core/api_client.dart';
 import '../core/models.dart';
 import '../core/providers.dart';
+import '../core/server_texts.dart';
 import '../core/texts.dart';
+import '../widgets/bill_button.dart';
 import '../widgets/common.dart';
+import '../widgets/reorder_button.dart';
+import '../widgets/review_dialog.dart';
+import '../widgets/tracking_card.dart';
+import 'support_screen.dart';
 
 class OrdersScreen extends ConsumerWidget {
   const OrdersScreen({super.key});
@@ -27,7 +33,7 @@ class OrdersScreen extends ConsumerWidget {
               'सूचनाएँ',
               useHindi: useHindi,
             ),
-            onPressed: () => context.go('/notifications'),
+            onPressed: () => context.push('/notifications'),
             icon: const Icon(Icons.notifications_outlined),
           ),
         ],
@@ -119,7 +125,7 @@ class _CheckoutCard extends ConsumerWidget {
     return Card(
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
-        onTap: () => context.go('/orders/${checkout.id}'),
+        onTap: () => context.push('/orders/${checkout.id}'),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -197,9 +203,12 @@ class OrderDetailScreen extends ConsumerWidget {
       ref.invalidate(notificationsProvider);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'Development payment recorded; no money was charged.',
+              ref.trNow(
+                'Development payment recorded; no money was charged.',
+                'डेवलपमेंट भुगतान दर्ज हुआ; कोई पैसा नहीं लिया गया।',
+              ),
             ),
           ),
         );
@@ -226,8 +235,8 @@ class OrderDetailScreen extends ConsumerWidget {
         ),
         content: Text(
           localizedText(
-            'Confirmed stock will be restored. Development payments are marked refunded without a real charge.',
-            'पुष्ट स्टॉक वापस जोड़ा जाएगा। डेवलपमेंट भुगतान बिना असली शुल्क के रिफंड दिखेगा।',
+            'The shops will be told. Any online payment is refunded.',
+            'दुकानों को बता दिया जाएगा। ऑनलाइन भुगतान वापस होगा।',
             useHindi: useHindi,
           ),
         ),
@@ -269,6 +278,8 @@ class OrderDetailScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final useHindi = ref.watch(preferencesProvider).useHindi;
     final checkout = ref.watch(checkoutProvider(checkoutId));
+    final takesDevPayment =
+        ref.watch(appConfigProvider).valueOrNull?.paymentProvider != 'razorpay';
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -285,12 +296,16 @@ class OrderDetailScreen extends ConsumerWidget {
               'रीफ़्रेश करें',
               useHindi: useHindi,
             ),
-            onPressed: () => ref.invalidate(checkoutProvider(checkoutId)),
+            onPressed: () {
+              ref.invalidate(checkoutProvider(checkoutId));
+              ref.invalidate(trackingProvider(checkoutId));
+            },
             icon: const Icon(Icons.refresh_rounded),
           ),
         ],
       ),
       body: checkout.when(
+        skipLoadingOnRefresh: true,
         loading: () => const LoadingPanel(),
         error: (error, stack) => ErrorPanel(
           message: '$error',
@@ -350,6 +365,18 @@ class OrderDetailScreen extends ConsumerWidget {
                             style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
                         ),
+                      if (value.paymentStatus == 'collected')
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text(
+                            localizedText(
+                              'Cash paid on delivery',
+                              'डिलीवरी पर नकद दिया गया',
+                              useHindi: useHindi,
+                            ),
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
                       if (value.paymentStatus == 'recorded')
                         Padding(
                           padding: const EdgeInsets.only(top: 6),
@@ -367,8 +394,16 @@ class OrderDetailScreen extends ConsumerWidget {
                 ),
               ),
               const SizedBox(height: 12),
+              if (value.status != 'cancelled') ...[
+                LiveTracking(checkoutId: value.id),
+                const SizedBox(height: 12),
+              ],
               for (final order in value.orders) ...[
-                _ShopTimelineCard(order: order, useHindi: useHindi),
+                _ShopTimelineCard(
+                  checkoutId: value.id,
+                  order: order,
+                  useHindi: useHindi,
+                ),
                 const SizedBox(height: 10),
               ],
               Card(
@@ -403,8 +438,8 @@ class OrderDetailScreen extends ConsumerWidget {
                       ),
                       _BillRow(
                         label: localizedText(
-                          'Shop contribution',
-                          'दुकान का हिस्सा',
+                          'Paid by shops for delivery',
+                          'डिलीवरी में दुकान का हिस्सा',
                           useHindi: useHindi,
                         ),
                         value: formatRupees(value.shopContributionPaise),
@@ -424,26 +459,31 @@ class OrderDetailScreen extends ConsumerWidget {
                 ),
               ),
               const SizedBox(height: 10),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.delivery_dining_rounded),
-                  title: Text(
-                    localizedText(
-                      'Rider route and ETA',
-                      'राइडर का रास्ता और समय',
-                      useHindi: useHindi,
+              for (final order in value.orders)
+                if (order.riderName != null)
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.delivery_dining_rounded),
+                      title: Text(
+                        '${localizedText('Rider', 'राइडर', useHindi: useHindi)}: ${order.riderName}',
+                      ),
+                      subtitle: SelectableText(
+                        '${order.shopName}\n${order.riderPhone ?? ''}',
+                      ),
                     ),
                   ),
-                  subtitle: Text(
+              if (value.status == 'awaiting_payment' && !takesDevPayment)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text(
                     localizedText(
-                      'A rider has not been assigned yet. Route and delivery time will appear after assignment.',
-                      'अभी राइडर नहीं मिला है। राइडर मिलने के बाद रास्ता और डिलीवरी समय दिखेगा।',
+                      'Online payment is not ready in this app yet. Cancel and order again with cash on delivery.',
+                      'इस ऐप में ऑनलाइन भुगतान अभी तैयार नहीं है। रद्द करके डिलीवरी पर नकद चुनें।',
                       useHindi: useHindi,
                     ),
                   ),
                 ),
-              ),
-              if (value.status == 'awaiting_payment')
+              if (value.status == 'awaiting_payment' && takesDevPayment)
                 Padding(
                   padding: const EdgeInsets.only(top: 12),
                   child: FilledButton.icon(
@@ -458,6 +498,25 @@ class OrderDetailScreen extends ConsumerWidget {
                     ),
                   ),
                 ),
+              if (!canCancel) ...[
+                const SizedBox(height: 12),
+                ReorderButton(checkoutId: value.id),
+              ],
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (context) => HelpDialog(checkoutId: value.id),
+                ),
+                icon: const Icon(Icons.support_agent_rounded),
+                label: Text(
+                  localizedText(
+                    'Get help with this order',
+                    'इस ऑर्डर में मदद लें',
+                    useHindi: useHindi,
+                  ),
+                ),
+              ),
               if (canCancel)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
@@ -482,8 +541,13 @@ class OrderDetailScreen extends ConsumerWidget {
 }
 
 class _ShopTimelineCard extends StatelessWidget {
-  const _ShopTimelineCard({required this.order, required this.useHindi});
+  const _ShopTimelineCard({
+    required this.checkoutId,
+    required this.order,
+    required this.useHindi,
+  });
 
+  final int checkoutId;
   final ShopOrderRecord order;
   final bool useHindi;
 
@@ -509,50 +573,75 @@ class _ShopTimelineCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
-          for (final item in order.items)
+          for (final item in order.items) ...[
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 3),
               child: Row(
                 children: [
                   Expanded(
                     child: Text(
-                      '${item.name} · ${_quantity(item.quantity)} ${item.unit}',
+                      '${item.name} · ${formatQuantity(item.quantity)} ${item.unit}',
                     ),
                   ),
                   Text(formatRupees(item.lineTotalPaise)),
                 ],
               ),
             ),
-          const Divider(height: 20),
-          Text(
-            localizedText(
-              'Shop progress',
-              'दुकान की स्थिति',
-              useHindi: useHindi,
+            if (item.substitute != null && order.status == 'pending')
+              _SubstituteOffer(checkoutId: checkoutId, item: item),
+          ],
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: EdgeInsets.zero,
+            shape: const Border(),
+            title: Text(
+              localizedText('All updates', 'सारी जानकारी', useHindi: useHindi),
+              style: Theme.of(context).textTheme.titleSmall
+                  ?.copyWith(fontWeight: FontWeight.w800),
             ),
-            style: Theme.of(context).textTheme.titleSmall
-                ?.copyWith(fontWeight: FontWeight.w800),
+            children: [
+              for (final event in order.events)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    _eventIcon(event.status),
+                    color: Theme.of(context).colorScheme.primary,
+                    size: 20,
+                  ),
+                  title: Text(_eventMessage(event, useHindi)),
+                  subtitle: event.createdAt == null
+                      ? null
+                      : Text(clockTime(event.createdAt)),
+                ),
+            ],
           ),
-          const SizedBox(height: 4),
-          for (final event in order.events)
-            ListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(
-                _eventIcon(event.status),
-                color: Theme.of(context).colorScheme.primary,
-                size: 20,
-              ),
-              title: Text(_eventMessage(event, useHindi)),
-              subtitle: event.createdAt == null
-                  ? null
-                  : Text(_clock(event.createdAt!)),
-            ),
           if (order.rejectionReason != null)
             Text(
               order.rejectionReason!,
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
+          if (order.status == 'delivered') ...[
+            BillButton(orderId: order.id),
+            TextButton.icon(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (context) => ReviewDialog(
+                  shopId: order.shopId,
+                  shopName: order.shopName,
+                  items: order.items,
+                ),
+              ),
+              icon: const Icon(Icons.star_outline_rounded),
+              label: Text(
+                localizedText(
+                  'Rate shop and brands',
+                  'दुकान और ब्रांड को रेटिंग दें',
+                  useHindi: useHindi,
+                ),
+              ),
+            ),
+          ],
           Align(
             alignment: Alignment.centerRight,
             child: Text(
@@ -565,6 +654,90 @@ class _ShopTimelineCard extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// The shop's replacement for an item it can't supply.
+class _SubstituteOffer extends ConsumerStatefulWidget {
+  const _SubstituteOffer({required this.checkoutId, required this.item});
+
+  final int checkoutId;
+  final OrderProductLine item;
+
+  @override
+  ConsumerState<_SubstituteOffer> createState() => _SubstituteOfferState();
+}
+
+class _SubstituteOfferState extends ConsumerState<_SubstituteOffer> {
+  bool _isBusy = false;
+
+  Future<void> _answer(bool accept) async {
+    setState(() => _isBusy = true);
+    await tryAction(
+      context,
+      () => ref
+          .read(apiClientProvider)
+          .post(
+            '/checkouts/${widget.checkoutId}/items/${widget.item.id}/substitution',
+            body: {'accept': accept},
+          ),
+    );
+    if (!mounted) return;
+    setState(() => _isBusy = false);
+    ref.invalidate(checkoutProvider(widget.checkoutId));
+    ref.invalidate(checkoutsProvider);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tr = ref.tr;
+    final colors = Theme.of(context).colorScheme;
+    final offer = widget.item.substitute!;
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.tertiaryContainer,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            tr(
+              '${widget.item.name} is not available. Take this instead?',
+              '${widget.item.name} नहीं है। इसकी जगह यह लेंगे?',
+            ),
+            style: TextStyle(color: colors.onTertiaryContainer),
+          ),
+          Text(
+            '${offer.name} · ${offer.quantity} ${offer.unit} · ${formatRupees(offer.lineTotalPaise)}',
+            style: TextStyle(
+              color: colors.onTertiaryContainer,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: _isBusy ? null : () => _answer(false),
+                  child: Text(tr('No, remove', 'नहीं, हटाएँ')),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FilledButton(
+                  onPressed: _isBusy ? null : () => _answer(true),
+                  child: Text(tr('Yes', 'हाँ')),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class NotificationsScreen extends ConsumerWidget {
@@ -619,14 +792,14 @@ class NotificationsScreen extends ConsumerWidget {
                         : Theme.of(context).colorScheme.primary,
                   ),
                   title: Text(
-                    _notificationTitle(item.title, useHindi),
+                    serverTitle(item.title, useHindi: useHindi),
                     style: TextStyle(
                       fontWeight: item.isRead
                           ? FontWeight.normal
                           : FontWeight.w800,
                     ),
                   ),
-                  subtitle: Text(_notificationBody(item.body, useHindi)),
+                  subtitle: Text(serverBody(item.body, useHindi: useHindi)),
                   onTap: item.isRead
                       ? null
                       : () async {
@@ -669,7 +842,7 @@ class _StatusChip extends StatelessWidget {
         borderRadius: BorderRadius.circular(30),
       ),
       child: Text(
-        _statusLabel(status, useHindi),
+        orderStatusLabel(status, useHindi),
         style: Theme.of(context).textTheme.labelSmall?.copyWith(
           fontWeight: FontWeight.w800,
           color: colors.onSecondaryContainer,
@@ -716,7 +889,7 @@ class _BillRow extends StatelessWidget {
   );
 }
 
-String _statusLabel(String status, bool useHindi) => switch (status) {
+String orderStatusLabel(String status, bool useHindi) => switch (status) {
   'pending' => localizedText(
     'Waiting for this shop',
     'दुकान की पुष्टि बाकी',
@@ -746,11 +919,14 @@ String _statusLabel(String status, bool useHindi) => switch (status) {
 };
 
 String _eventMessage(OrderTimelineEvent event, bool useHindi) {
-  if (!useHindi) return event.message;
+  final text = serverBody(event.message, useHindi: useHindi);
+  if (text != event.message || !useHindi) return text;
   return switch (event.status) {
     'pending' => 'दुकान सामान की उपलब्धता की पुष्टि कर रही है।',
     'confirmed' => 'दुकान ने सामान की पुष्टि की और स्टॉक सुरक्षित किया।',
     'packing' => 'दुकान आपका सामान पैक कर रही है।',
+    'ready' when event.message.startsWith('A rider') =>
+      'राइडर दुकान की ओर जा रहा है।',
     'ready' => 'आपका सामान पिकअप के लिए तैयार है।',
     'picked_up' => 'राइडर ने दुकान से सामान ले लिया।',
     'delivered' => 'आपका सामान डिलीवर हो गया।',
@@ -788,64 +964,3 @@ IconData _eventIcon(String status) => switch (status) {
   'cancelled' => Icons.cancel_outlined,
   _ => Icons.circle_outlined,
 };
-
-String _clock(DateTime dateTime) {
-  final local = dateTime.toLocal();
-  final hour = local.hour.toString().padLeft(2, '0');
-  final minute = local.minute.toString().padLeft(2, '0');
-  return '$hour:$minute';
-}
-
-String _quantity(double value) => value == value.roundToDouble()
-    ? value.toInt().toString()
-    : value.toString();
-
-String _notificationTitle(String title, bool useHindi) => switch (title) {
-  'Order request sent' => localizedText(
-    'Order request sent',
-    'ऑर्डर अनुरोध भेजा गया',
-    useHindi: useHindi,
-  ),
-  'All shops confirmed' => localizedText(
-    'All shops confirmed',
-    'सभी दुकानों ने पुष्टि की',
-    useHindi: useHindi,
-  ),
-  'Payment recorded' => localizedText(
-    'Payment recorded',
-    'भुगतान दर्ज हुआ',
-    useHindi: useHindi,
-  ),
-  'Order cancelled' => localizedText(
-    'Order cancelled',
-    'ऑर्डर रद्द हुआ',
-    useHindi: useHindi,
-  ),
-  "A shop couldn't fulfill the order" => localizedText(
-    "A shop couldn't fulfill the order",
-    'एक दुकान ऑर्डर पूरा नहीं कर सकी',
-    useHindi: useHindi,
-  ),
-  'Order update' => localizedText(
-    'Order update',
-    'ऑर्डर की जानकारी',
-    useHindi: useHindi,
-  ),
-  _ => title,
-};
-
-String _notificationBody(String body, bool useHindi) {
-  if (!useHindi) return body;
-  return switch (body) {
-    'Your shops are checking availability. No online payment has been taken.' =>
-      'दुकानें उपलब्धता जाँच रही हैं। ऑनलाइन भुगतान नहीं लिया गया है।',
-    'Every shop confirmed availability. You can now complete development-mode payment.' => 'सभी दुकानों ने सामान की पुष्टि की। अब डेवलपमेंट मोड का भुगतान दर्ज कर सकते हैं।',
-    'All shops confirmed. Your order is confirmed. Payment is due on delivery.' =>
-      'सभी दुकानों ने पुष्टि की। ऑर्डर पक्का है; डिलीवरी पर भुगतान करें।',
-    'Development mode only: no money was charged. Your shops can now prepare the order.' => 'केवल डेवलपमेंट मोड: कोई पैसा नहीं लिया गया। दुकानें अब ऑर्डर तैयार करेंगी।',
-    'The split order was cancelled. No online payment was taken and confirmed stock was restored.' => 'स्प्लिट ऑर्डर रद्द हुआ। ऑनलाइन भुगतान नहीं लिया गया और पुष्टि किया हुआ स्टॉक वापस जोड़ा गया।',
-    'The order was cancelled and confirmed stock was restored.' =>
-      'ऑर्डर रद्द हुआ और पुष्टि किया हुआ स्टॉक वापस जोड़ा गया।',
-    _ => body,
-  };
-}

@@ -17,7 +17,7 @@ class ShopkeeperEarningsScreen extends ConsumerWidget {
         title: Text(localizedText('Earnings', 'कमाई', useHindi: useHindi)),
         actions: [
           IconButton(
-            tooltip: localizedText('Refresh', 'रिफ़्रेश', useHindi: useHindi),
+            tooltip: localizedText('Refresh', 'ताज़ा करें', useHindi: useHindi),
             onPressed: () => ref.invalidate(shopEarningsProvider),
             icon: const Icon(Icons.refresh_rounded),
           ),

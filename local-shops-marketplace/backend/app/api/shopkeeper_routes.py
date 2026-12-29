@@ -23,6 +23,7 @@ from app.models import (
 )
 from app.schemas import (
     InventoryProductRead,
+    MissedDemandRead,
     ProductCreate,
     ProductUpdate,
     PurchaseOrderCreate,
@@ -39,8 +40,10 @@ from app.schemas import (
     SupplierRead,
 )
 
+from app.core.clock import local_date, local_day_start, now_utc
+from app.services.pricing import commission_paise
+
 router = APIRouter()
-_SHOP_COMMISSION_BASIS_POINTS = 500
 _PAISE_MAX = 2_147_483_647
 _MAX_STOCK = 1_000_000
 
@@ -132,8 +135,8 @@ def shop_dashboard(
         .order_by(Product.name, Product.id)
         .all()
     )
-    today = datetime.now(timezone.utc).date()
-    day_start = datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc)
+    day_start = local_day_start()
+    today = datetime.fromisoformat(local_date(now_utc())).date()
     accepted_statuses = {
         OrderStatus.confirmed,
         OrderStatus.packing,
@@ -205,7 +208,10 @@ def shop_dashboard(
             .limit(20)
             .all()
         ],
-        missed_demand=demand,
+        missed_demand=[
+            MissedDemandRead(display_name=row.display_name, demand_count=row.demand_count,
+                             last_demand_at=row.last_demand_at) for row in demand
+        ],
     )
 
 
@@ -234,6 +240,7 @@ def update_shop_profile(
         "opening_time",
         "closing_time",
         "delivery_radius_km",
+        "prep_minutes",
     }
     if any(field in values and values[field] is None for field in required_fields):
         raise HTTPException(
@@ -304,7 +311,7 @@ def create_shop_product(
         db.rollback()
         raise HTTPException(
             status_code=409,
-            detail="That product and unit already exist in your inventory.",
+            detail="That product, brand and pack size is already in your stock.",
         ) from error
     db.refresh(product)
     return _inventory_read(product)
@@ -323,6 +330,14 @@ def update_shop_product(
     values = payload.model_dump()
     if values["image_url"] is not None:
         values["image_url"] = str(values["image_url"])
+    # Older app versions do not send these, so keep what the shop saved before.
+    for field in ("pack_size", "nutrition"):
+        if field not in payload.model_fields_set:
+            del values[field]
+    if product.is_blocked:
+        values["is_available"] = False
+    if values["stock_quantity"] != product.stock_quantity:
+        product.stock_updated_at = now_utc()
     for field, value in values.items():
         setattr(product, field, value)
     try:
@@ -331,7 +346,7 @@ def update_shop_product(
         db.rollback()
         raise HTTPException(
             status_code=409,
-            detail="That product and unit already exist in your inventory.",
+            detail="That product, brand and pack size is already in your stock.",
         ) from error
     db.refresh(product)
     return _inventory_read(product)
@@ -362,6 +377,7 @@ def adjust_shop_product_stock(
             detail=f"Stock cannot exceed {_MAX_STOCK} units.",
         )
     product.stock_quantity = new_stock
+    product.stock_updated_at = now_utc()
     db.commit()
     db.refresh(product)
     return _inventory_read(product)
@@ -554,6 +570,7 @@ def receive_purchase_order(
     for item in item_rows:
         product = products[item.product_id]
         product.stock_quantity += item.quantity
+        product.stock_updated_at = now_utc()
         item.received_quantity = item.quantity
     order.status = "received"
     order.received_at = datetime.now(timezone.utc)
@@ -590,11 +607,9 @@ def shop_earnings(
     )
     days: dict[str, dict[str, int]] = {}
     for order in orders:
-        day = order.created_at.date().isoformat()
+        day = local_date(order.created_at)
         values = days.setdefault(day, {"count": 0, "gross": 0, "commission": 0})
-        commission = (
-            order.subtotal_paise * _SHOP_COMMISSION_BASIS_POINTS + 5000
-        ) // 10000
+        commission = commission_paise(order.subtotal_paise)
         values["count"] += 1
         values["gross"] += order.subtotal_paise
         values["commission"] += commission

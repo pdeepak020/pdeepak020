@@ -66,18 +66,21 @@ def test_list_parser_endpoint_normalizes_items_and_keeps_custom_lines(
             "normalized_name": "wheat flour",
             "quantity": 2.0,
             "unit": "kg",
+            "brand_preference": None,
         },
         {
             "name": "sarso tel",
             "normalized_name": "mustard oil",
             "quantity": 1.0,
             "unit": "litre",
+            "brand_preference": None,
         },
         {
             "name": "custom spice",
             "normalized_name": "custom spice",
             "quantity": 1.0,
             "unit": None,
+            "brand_preference": None,
         },
     ]
 
@@ -142,7 +145,7 @@ def test_matching_compares_live_stock_and_splits_missing_items(
     assert flour_line["line_total_paise"] == 12500
 
 
-def test_matching_respects_substitution_choice_and_rounds_fractional_paise(
+def test_matching_respects_substitution_choice_and_sells_whole_units(
     client,
     customer_headers,
     product,
@@ -187,7 +190,7 @@ def test_matching_respects_substitution_choice_and_rounds_fractional_paise(
     flexible = compare(True)
 
     assert strict.status_code == flexible.status_code == 200
-    assert strict.json()["best_shop"]["subtotal_paise"] == 2
+    assert strict.json()["best_shop"]["subtotal_paise"] == 3
     assert flexible.json()["best_shop"]["subtotal_paise"] == 1
     assert flexible.json()["best_shop"]["lines"][0]["product"]["name"] == (
         "Test wheat flour"

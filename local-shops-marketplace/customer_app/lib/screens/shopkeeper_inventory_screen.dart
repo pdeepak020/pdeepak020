@@ -1,10 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../core/api_client.dart';
+import '../core/catalogue_models.dart';
 import '../core/models.dart';
 import '../core/providers.dart';
 import '../core/texts.dart';
+import '../widgets/barcode_button.dart';
 import '../widgets/common.dart';
 
 class ShopkeeperInventoryScreen extends ConsumerStatefulWidget {
@@ -33,6 +36,7 @@ class _ShopkeeperInventoryScreenState
           .post('/shop/products/${product.id}/stock', body: {'delta': delta});
       ref.invalidate(shopInventoryProvider);
       ref.invalidate(shopDashboardProvider);
+      ref.invalidate(shopInsightsProvider);
     } on ApiException catch (error) {
       if (mounted) {
         _showMessage(
@@ -68,11 +72,12 @@ class _ShopkeeperInventoryScreenState
       }
       ref.invalidate(shopInventoryProvider);
       ref.invalidate(shopDashboardProvider);
+      ref.invalidate(shopInsightsProvider);
       if (mounted) {
         _showMessage(
           localizedText(
             'Inventory saved.',
-            'स्टॉक सेव हो गया।',
+            'स्टॉक सहेज लिया गया।',
             useHindi: useHindi,
           ),
         );
@@ -82,7 +87,7 @@ class _ShopkeeperInventoryScreenState
         _showMessage(
           localizedText(
             'Could not save this item. ${error.message}',
-            'यह सामान सेव नहीं हुआ। ${error.message}',
+            'यह सामान सहेजा नहीं गया। ${error.message}',
             useHindi: useHindi,
           ),
         );
@@ -105,9 +110,16 @@ class _ShopkeeperInventoryScreenState
       appBar: AppBar(
         title: Text(localizedText('Inventory', 'स्टॉक', useHindi: useHindi)),
         actions: [
+          TextButton.icon(
+            onPressed: () => context.push('/shop/add-stock'),
+            icon: const Icon(Icons.document_scanner_outlined),
+            label: Text(
+              localizedText('Add stock', 'माल जोड़ें', useHindi: useHindi),
+            ),
+          ),
           IconButton(
             tooltip: localizedText(
-              'Add item',
+              'New item',
               'सामान जोड़ें',
               useHindi: useHindi,
             ),
@@ -231,19 +243,30 @@ class _ShopkeeperInventoryScreenState
                                   ),
                               ],
                             ),
+                            if (row.isBlocked)
+                              Text(
+                                '${localizedText('Hidden by admin', 'एडमिन ने छिपाया है', useHindi: useHindi)}: ${row.blockReason ?? ''}',
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                             if (row.expiryDate != null)
                               Text(
-                                '${localizedText('Expiry', 'एक्सपायरी', useHindi: useHindi)}: ${row.expiryDate}',
+                                '${localizedText('Expiry', 'आख़िरी तारीख़', useHindi: useHindi)}: ${row.expiryDate}',
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
                             const SizedBox(height: 6),
                             Row(
                               children: [
-                                Text(
-                                  '${localizedText('Low-stock alert at', 'कम स्टॉक चेतावनी', useHindi: useHindi)} ${row.lowStockThreshold}',
-                                  style: Theme.of(context).textTheme.bodySmall,
+                                Expanded(
+                                  child: Text(
+                                    '${localizedText('Low-stock alert at', 'कम स्टॉक चेतावनी', useHindi: useHindi)} ${row.lowStockThreshold}',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
+                                  ),
                                 ),
-                                const Spacer(),
                                 IconButton.filledTonal(
                                   tooltip: localizedText(
                                     'Remove one',
@@ -309,6 +332,8 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
   late final TextEditingController _name;
   late final TextEditingController _brand;
   late final TextEditingController _unit;
+  late final TextEditingController _packSize;
+  late final Map<String, TextEditingController> _nutrition;
   late final TextEditingController _price;
   late final TextEditingController _mrp;
   late final TextEditingController _stock;
@@ -317,6 +342,8 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
   late final TextEditingController _bulkMinimum;
   late final TextEditingController _bulkPrice;
   late final TextEditingController _imageUrl;
+  late final TextEditingController _barcode;
+  late int _gstPercent;
   late bool _available;
 
   bool get _useHindi => widget.useHindi;
@@ -329,6 +356,22 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
     _name = TextEditingController(text: product?.name ?? '');
     _brand = TextEditingController(text: product?.brand ?? 'Local');
     _unit = TextEditingController(text: product?.unit ?? 'piece');
+    _packSize = TextEditingController(text: product?.packSize ?? '');
+    _nutrition = {
+      for (final nutrient in const [
+        'sugar_g',
+        'saturated_fat_g',
+        'salt_g',
+        'fibre_g',
+        'protein_g',
+      ])
+        nutrient: TextEditingController(
+          text: switch (product?.nutrition[nutrient]) {
+            final amount? => formatQuantity(amount),
+            null => '',
+          },
+        ),
+    };
     _price = TextEditingController(
       text: product == null
           ? ''
@@ -352,6 +395,8 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
     );
     _imageUrl = TextEditingController(text: product?.imageUrl ?? '');
     _available = product?.isAvailable ?? true;
+    _barcode = TextEditingController(text: _existing?.barcode ?? '');
+    _gstPercent = _existing?.gstPercent ?? 0;
   }
 
   @override
@@ -359,6 +404,10 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
     _name.dispose();
     _brand.dispose();
     _unit.dispose();
+    _packSize.dispose();
+    for (final controller in _nutrition.values) {
+      controller.dispose();
+    }
     _price.dispose();
     _mrp.dispose();
     _stock.dispose();
@@ -367,6 +416,7 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
     _bulkMinimum.dispose();
     _bulkPrice.dispose();
     _imageUrl.dispose();
+    _barcode.dispose();
     super.dispose();
   }
 
@@ -377,6 +427,19 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
   }
 
   int? _wholeNumber(String value) => int.tryParse(value.trim());
+
+  /// Null when the shop left every number empty.
+  Map<String, double>? _packNumbers() {
+    final known = {
+      ...?_existing?.product.nutrition,
+      for (final MapEntry(:key, :value) in _nutrition.entries)
+        key: ?double.tryParse(value.text.trim()),
+    };
+    known.removeWhere(
+      (key, value) => _nutrition[key]?.text.trim().isEmpty ?? false,
+    );
+    return known.isEmpty ? null : known;
+  }
 
   void _save() {
     if (!_formKey.currentState!.validate()) return;
@@ -418,10 +481,24 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
       );
       return;
     }
+    final barcode = _barcode.text.trim();
+    if (barcode.isNotEmpty &&
+        !RegExp(r'^[0-9A-Za-z-]{4,32}$').hasMatch(barcode)) {
+      _showError(
+        localizedText(
+          'A barcode has 4 to 32 letters or numbers.',
+          'बारकोड में 4 से 32 अक्षर या अंक होते हैं।',
+          useHindi: _useHindi,
+        ),
+      );
+      return;
+    }
     Navigator.of(context).pop({
       'name': _name.text.trim(),
       'brand': _brand.text.trim(),
       'unit': _unit.text.trim(),
+      'pack_size': _packSize.text.trim(),
+      'nutrition': _packNumbers(),
       'price_paise': pricePaise,
       'mrp_paise': mrpPaise,
       'stock_quantity': _wholeNumber(_stock.text)!,
@@ -430,6 +507,8 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
       'expiry_date': _expiry.text.trim().isEmpty ? null : _expiry.text.trim(),
       'bulk_min_quantity': bulkMinimum,
       'bulk_price_paise': bulkPricePaise,
+      'barcode': barcode.isEmpty ? null : barcode,
+      'gst_percent': _gstPercent,
       'image_url': _imageUrl.text.trim().isEmpty ? null : _imageUrl.text.trim(),
     });
   }
@@ -480,10 +559,19 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
                 maxLength: 24,
               ),
               _textField(
+                _packSize,
+                localizedText(
+                  'Pack size, such as 400 g (optional)',
+                  'पैक साइज़, जैसे 400 g (ज़रूरी नहीं)',
+                  useHindi: _useHindi,
+                ),
+                maxLength: 24,
+              ),
+              _textField(
                 _price,
                 localizedText(
-                  'Selling price (₹)',
-                  'बिक्री दाम (₹)',
+                  'Selling price (Rs)',
+                  'बिक्री दाम (Rs)',
                   useHindi: _useHindi,
                 ),
                 required: true,
@@ -491,7 +579,7 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
               ),
               _textField(
                 _mrp,
-                localizedText('MRP (₹)', 'MRP (₹)', useHindi: _useHindi),
+                localizedText('MRP (Rs)', 'MRP (Rs)', useHindi: _useHindi),
                 required: true,
                 money: true,
               ),
@@ -515,11 +603,41 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
                 required: true,
                 number: true,
               ),
+              TextFormField(
+                controller: _barcode,
+                decoration: InputDecoration(
+                  labelText: localizedText(
+                    'Barcode (optional)',
+                    'बारकोड (ज़रूरी नहीं)',
+                    useHindi: _useHindi,
+                  ),
+                  suffixIcon: BarcodeButton(
+                    onCode: (code) => setState(() => _barcode.text = code),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<int>(
+                initialValue: _gstPercent,
+                decoration: InputDecoration(
+                  labelText: localizedText(
+                    'GST rate',
+                    'GST दर',
+                    useHindi: _useHindi,
+                  ),
+                ),
+                items: [
+                  for (final rate in {0, 5, 12, 18, 28, 40, _gstPercent})
+                    DropdownMenuItem(value: rate, child: Text('$rate%')),
+                ],
+                onChanged: (value) => _gstPercent = value ?? _gstPercent,
+              ),
+              const SizedBox(height: 10),
               _textField(
                 _expiry,
                 localizedText(
                   'Expiry date (YYYY-MM-DD)',
-                  'एक्सपायरी (YYYY-MM-DD)',
+                  'आख़िरी तारीख़ (YYYY-MM-DD)',
                   useHindi: _useHindi,
                 ),
               ),
@@ -535,8 +653,8 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
               _textField(
                 _bulkPrice,
                 localizedText(
-                  'Wholesale price (₹)',
-                  'थोक दाम (₹)',
+                  'Wholesale price (Rs)',
+                  'थोक दाम (Rs)',
                   useHindi: _useHindi,
                 ),
                 money: true,
@@ -548,6 +666,30 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
                   'तस्वीर लिंक (वैकल्पिक)',
                   useHindi: _useHindi,
                 ),
+              ),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                shape: const Border(),
+                // Keeps the typed numbers when the section is closed.
+                maintainState: true,
+                title: Text(
+                  localizedText(
+                    'Health numbers on the pack (optional)',
+                    'पैक पर लिखे सेहत के अंक (ज़रूरी नहीं)',
+                    useHindi: _useHindi,
+                  ),
+                ),
+                subtitle: Text(
+                  localizedText(
+                    'For 100 g or 100 ml. Customers see Healthy, Okay or Have less.',
+                    '100 g या 100 ml के लिए। ग्राहक को सेहतमंद, ठीक-ठाक या कम खाएँ दिखेगा।',
+                    useHindi: _useHindi,
+                  ),
+                ),
+                children: [
+                  for (final MapEntry(:key, :value) in _nutrition.entries)
+                    _gramsField(key, value),
+                ],
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -573,10 +715,34 @@ class _InventoryProductEditorState extends State<_InventoryProductEditor> {
       ),
       FilledButton(
         onPressed: _save,
-        child: Text(localizedText('Save', 'सेव करें', useHindi: _useHindi)),
+        child: Text(localizedText('Save', 'सहेजें', useHindi: _useHindi)),
       ),
     ],
   );
+
+  Widget _gramsField(String nutrient, TextEditingController controller) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: TextFormField(
+          controller: controller,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(
+            labelText: '${nutrientName(nutrient, trFor(_useHindi))} (g)',
+          ),
+          validator: (value) {
+            final text = value?.trim() ?? '';
+            final grams = double.tryParse(text);
+            if (text.isEmpty || (grams != null && grams >= 0 && grams <= 100)) {
+              return null;
+            }
+            return localizedText(
+              'Enter 0 to 100 grams.',
+              '0 से 100 ग्राम लिखें।',
+              useHindi: _useHindi,
+            );
+          },
+        ),
+      );
 
   Widget _textField(
     TextEditingController controller,

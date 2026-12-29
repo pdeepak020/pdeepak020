@@ -1,17 +1,25 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'core/design.dart';
+import 'core/growth_models.dart';
 import 'core/models.dart';
 import 'core/providers.dart';
 import 'core/texts.dart';
+import 'screens/account_pages.dart';
 import 'screens/account_screen.dart';
+import 'screens/admin_screen.dart';
 import 'screens/browse_screen.dart';
 import 'screens/cart_screen.dart';
 import 'screens/checkout_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/list_builder_screen.dart';
 import 'screens/login_screen.dart';
+import 'screens/register_shop_screen.dart';
+import 'screens/rider_screen.dart';
+import 'screens/shopkeeper_credit_screen.dart';
 import 'screens/shopkeeper_dashboard_screen.dart';
 import 'screens/shopkeeper_earnings_screen.dart';
 import 'screens/shopkeeper_inventory_screen.dart';
@@ -22,6 +30,55 @@ import 'screens/orders_screen.dart';
 import 'screens/offers_screen.dart';
 import 'screens/saved_lists_screen.dart';
 import 'screens/shop_detail_screen.dart';
+import 'screens/shopkeeper_requests_screen.dart';
+import 'screens/shopkeeper_stock_screen.dart';
+import 'screens/support_screen.dart';
+import 'widgets/cart_deals.dart';
+import 'widgets/phone_column.dart';
+
+/// The first page for each account type.
+String homeForRole(String? role) => switch (role) {
+  'shopkeeper' => '/shop/dashboard',
+  'rider' => '/rider',
+  'admin' => '/admin',
+  _ => '/home',
+};
+
+/// The account type a page belongs to.
+String _roleForLocation(String location) {
+  if (location.startsWith('/shop/')) return 'shopkeeper';
+  if (location == '/rider') return 'rider';
+  if (location == '/admin') return 'admin';
+  return 'customer';
+}
+
+/// The page on top, including pages opened with push.
+String _topLocation(BuildContext context) {
+  final matches = GoRouter.of(context).routerDelegate.currentConfiguration;
+  return matches.isEmpty ? '/' : matches.last.matchedLocation;
+}
+
+/// The phone's back button goes to the first tab before it closes the app.
+class _BackToFirstTab extends StatelessWidget {
+  const _BackToFirstTab({
+    required this.location,
+    required this.firstTab,
+    required this.child,
+  });
+
+  final String location;
+  final String firstTab;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: location == firstTab,
+    onPopInvokedWithResult: (didPop, result) {
+      if (!didPop) context.go(firstTab);
+    },
+    child: child,
+  );
+}
 
 final routerProvider = Provider<GoRouter>((ref) {
   final auth = ref.read(authControllerProvider);
@@ -34,17 +91,14 @@ final routerProvider = Provider<GoRouter>((ref) {
       }
       final isLogin = state.matchedLocation == '/login';
       final isLoading = state.matchedLocation == '/loading';
-      final isShopkeeper = auth.user?.role == 'shopkeeper';
-      final isShopkeeperRoute = state.matchedLocation.startsWith('/shop/');
       if (!auth.isAuthenticated && !isLogin) return '/login';
-      if (auth.isAuthenticated && (isLogin || isLoading)) {
-        return isShopkeeper ? '/shop/dashboard' : '/home';
-      }
-      if (auth.isAuthenticated && isShopkeeper && !isShopkeeperRoute) {
-        return '/shop/dashboard';
-      }
-      if (auth.isAuthenticated && !isShopkeeper && isShopkeeperRoute) {
-        return '/home';
+      if (auth.isAuthenticated) {
+        final role = auth.user?.role ?? 'customer';
+        if (isLogin ||
+            isLoading ||
+            _roleForLocation(state.matchedLocation) != role) {
+          return homeForRole(role);
+        }
       }
       return null;
     },
@@ -55,9 +109,11 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state) =>
             const Scaffold(body: Center(child: CircularProgressIndicator())),
       ),
+      GoRoute(path: '/rider', builder: (context, state) => const RiderScreen()),
+      GoRoute(path: '/admin', builder: (context, state) => const AdminScreen()),
       ShellRoute(
         builder: (context, state, child) =>
-            CustomerShell(location: state.uri.path, child: child),
+            CustomerShell(location: _topLocation(context), child: child),
         routes: [
           GoRoute(
             path: '/home',
@@ -70,8 +126,11 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/shops',
             builder: (context, state) => BrowseScreen(
+              aisle: state.uri.queryParameters['aisle'],
               category: state.uri.queryParameters['category'],
               query: state.uri.queryParameters['q'],
+              showShops: state.uri.queryParameters['view'] == 'shops',
+              startSearch: state.uri.queryParameters['search'] == '1',
             ),
           ),
           GoRoute(
@@ -137,11 +196,35 @@ final routerProvider = Provider<GoRouter>((ref) {
             path: '/account',
             builder: (context, state) => const AccountScreen(),
           ),
+          GoRoute(
+            path: '/register-shop',
+            builder: (context, state) => const RegisterShopScreen(),
+          ),
+          GoRoute(
+            path: '/favourites',
+            builder: (context, state) => const FavouritesScreen(),
+          ),
+          GoRoute(
+            path: '/addresses',
+            builder: (context, state) => const AddressesScreen(),
+          ),
+          GoRoute(
+            path: '/price-requests',
+            builder: (context, state) => const PriceRequestsScreen(),
+          ),
+          GoRoute(
+            path: '/referral',
+            builder: (context, state) => const ReferralScreen(),
+          ),
+          GoRoute(
+            path: '/support',
+            builder: (context, state) => const SupportScreen(),
+          ),
         ],
       ),
       ShellRoute(
         builder: (context, state, child) =>
-            ShopkeeperShell(location: state.uri.path, child: child),
+            ShopkeeperShell(location: _topLocation(context), child: child),
         routes: [
           GoRoute(
             path: '/shop/dashboard',
@@ -167,6 +250,18 @@ final routerProvider = Provider<GoRouter>((ref) {
             path: '/shop/profile',
             builder: (context, state) => const ShopkeeperProfileScreen(),
           ),
+          GoRoute(
+            path: '/shop/add-stock',
+            builder: (context, state) => const ShopkeeperStockScreen(),
+          ),
+          GoRoute(
+            path: '/shop/price-requests',
+            builder: (context, state) => const ShopkeeperRequestsScreen(),
+          ),
+          GoRoute(
+            path: '/shop/credit',
+            builder: (context, state) => const ShopkeeperCreditScreen(),
+          ),
         ],
       ),
     ],
@@ -186,7 +281,10 @@ class ShopkeeperShell extends ConsumerWidget {
   final Widget child;
 
   int get _selectedIndex {
-    if (location.startsWith('/shop/inventory')) return 1;
+    if (location.startsWith('/shop/inventory') ||
+        location.startsWith('/shop/add-stock')) {
+      return 1;
+    }
     if (location.startsWith('/shop/orders')) return 2;
     if (location.startsWith('/shop/reorders')) return 3;
     if (location.startsWith('/shop/earnings') ||
@@ -200,7 +298,11 @@ class ShopkeeperShell extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final useHindi = ref.watch(preferencesProvider).useHindi;
     return Scaffold(
-      body: child,
+      body: _BackToFirstTab(
+        location: location,
+        firstTab: '/shop/dashboard',
+        child: child,
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _selectedIndex,
         labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
@@ -255,12 +357,20 @@ class CustomerShell extends ConsumerWidget {
   int get _selectedIndex {
     if (location.startsWith('/shops')) return 1;
     if (location.startsWith('/cart') || location.startsWith('/checkout')) {
-      return 2;
+      return 3;
     }
-    if (location.startsWith('/lists')) return 3;
+    if (location.startsWith('/lists')) return 2;
     if (location.startsWith('/account') ||
+        location.startsWith('/register-shop') ||
         location.startsWith('/orders') ||
-        location.startsWith('/notifications')) {
+        location.startsWith('/notifications') ||
+        const {
+          '/favourites',
+          '/addresses',
+          '/price-requests',
+          '/referral',
+          '/support',
+        }.contains(location)) {
       return 4;
     }
     return 0;
@@ -270,8 +380,13 @@ class CustomerShell extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final useHindi = ref.watch(preferencesProvider).useHindi;
     final cart = ref.watch(cartProvider);
+    final cartCount = cart.valueOrNull?.itemCount ?? 0;
     return Scaffold(
-      body: child,
+      body: _BackToFirstTab(
+        location: location,
+        firstTab: '/home',
+        child: child,
+      ),
       bottomNavigationBar:
           location.startsWith('/list-builder') ||
               location.startsWith('/matching')
@@ -279,12 +394,18 @@ class CustomerShell extends ConsumerWidget {
           : Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (!location.startsWith('/cart') &&
-                    !location.startsWith('/checkout'))
+                if (location == '/home' ||
+                    location == '/offers' ||
+                    location.startsWith('/shops'))
                   cart.whenOrNull(
                         data: (value) => value.itemCount == 0
                             ? null
                             : _MiniCartBar(
+                                gain: dealGain(
+                                  ref.watch(cartDealsProvider).valueOrNull ??
+                                      CartDeals.none,
+                                  ref.tr,
+                                ),
                                 itemCount: value.itemCount,
                                 subtotalPaise: value.subtotalPaise,
                                 useHindi: useHindi,
@@ -294,14 +415,13 @@ class CustomerShell extends ConsumerWidget {
                       const SizedBox.shrink(),
                 NavigationBar(
                   selectedIndex: _selectedIndex,
-                  labelBehavior:
-                      NavigationDestinationLabelBehavior.onlyShowSelected,
+                  labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
                   onDestinationSelected: (index) {
                     const routes = [
                       '/home',
                       '/shops',
-                      '/cart',
                       '/lists',
+                      '/cart',
                       '/account',
                     ];
                     context.go(routes[index]);
@@ -313,33 +433,39 @@ class CustomerShell extends ConsumerWidget {
                       label: localizedText('Home', 'घर', useHindi: useHindi),
                     ),
                     NavigationDestination(
-                      icon: Icon(Icons.storefront_outlined),
-                      selectedIcon: Icon(Icons.storefront),
+                      icon: Icon(Icons.grid_view_outlined),
+                      selectedIcon: Icon(Icons.grid_view_rounded),
                       label: localizedText(
-                        'Shops',
-                        'दुकान',
+                        'Explore',
+                        'सब देखें',
                         useHindi: useHindi,
                       ),
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.shopping_bag_outlined),
-                      selectedIcon: Icon(Icons.shopping_bag),
-                      label: localizedText('Cart', 'कार्ट', useHindi: useHindi),
                     ),
                     NavigationDestination(
                       icon: Icon(Icons.list_alt_outlined),
                       label: localizedText(
-                        'Lists',
-                        'लिस्ट',
+                        'My Lists',
+                        'मेरी लिस्ट',
                         useHindi: useHindi,
                       ),
+                    ),
+                    NavigationDestination(
+                      icon: _CartIcon(
+                        count: cartCount,
+                        icon: Icons.shopping_cart_outlined,
+                      ),
+                      selectedIcon: _CartIcon(
+                        count: cartCount,
+                        icon: Icons.shopping_cart_rounded,
+                      ),
+                      label: localizedText('Cart', 'कार्ट', useHindi: useHindi),
                     ),
                     NavigationDestination(
                       icon: Icon(Icons.person_outline),
                       selectedIcon: Icon(Icons.person),
                       label: localizedText(
-                        'Account',
-                        'खाता',
+                        'Profile',
+                        'प्रोफ़ाइल',
                         useHindi: useHindi,
                       ),
                     ),
@@ -351,14 +477,33 @@ class CustomerShell extends ConsumerWidget {
   }
 }
 
+class _CartIcon extends StatelessWidget {
+  const _CartIcon({required this.count, required this.icon});
+
+  final int count;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) => Badge(
+    isLabelVisible: count > 0,
+    backgroundColor: Brand.red,
+    textColor: Colors.white,
+    label: Text('$count'),
+    child: Icon(icon),
+  );
+}
+
 class _MiniCartBar extends StatelessWidget {
   const _MiniCartBar({
+    required this.gain,
     required this.itemCount,
     required this.subtotalPaise,
     required this.useHindi,
     required this.onTap,
   });
 
+  /// What the best deal would give, or null when the cart already has it.
+  final String? gain;
   final int itemCount;
   final int subtotalPaise;
   final bool useHindi;
@@ -368,39 +513,83 @@ class _MiniCartBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
       child: Material(
         color: colors.primary,
         borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(18),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Row(
-              children: [
-                Icon(Icons.shopping_bag_outlined, color: colors.onPrimary),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    '${localizedText('View cart', 'कार्ट देखें', useHindi: useHindi)}  ·  $itemCount ${localizedText('items', 'सामान', useHindi: useHindi)}',
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      color: colors.onPrimary,
-                      fontWeight: FontWeight.w700,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (gain case final gain?)
+                Ink(
+                  width: double.infinity,
+                  color: colors.secondaryContainer,
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.workspace_premium_rounded,
+                        size: 20,
+                        color: colors.onSecondaryContainer,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          gain,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(color: colors.onSecondaryContainer),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.shopping_cart_rounded, color: colors.onPrimary),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '$itemCount ${localizedText(itemCount == 1 ? 'item' : 'items', 'सामान', useHindi: useHindi)}  ·  ${formatRupees(subtotalPaise)}',
+                          maxLines: 1,
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(
+                                color: colors.onPrimary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                    Text(
+                      localizedText(
+                        'View cart',
+                        'कार्ट देखें',
+                        useHindi: useHindi,
+                      ),
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        color: colors.onPrimary,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Icon(Icons.arrow_forward, color: colors.onPrimary),
+                  ],
                 ),
-                Text(
-                  formatRupees(subtotalPaise),
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: colors.onPrimary,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Icon(Icons.arrow_forward, color: colors.onPrimary),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -415,127 +604,21 @@ class MarketplaceApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final preferences = ref.watch(preferencesProvider);
     final router = ref.watch(routerProvider);
-    const seedColor = Color(0xFF176B45);
-    ThemeData theme(Brightness brightness) => ThemeData(
-      useMaterial3: true,
-      colorScheme:
-          ColorScheme.fromSeed(
-            seedColor: seedColor,
-            brightness: brightness,
-          ).copyWith(
-            secondary: const Color(0xFFF2C94C),
-            tertiary: const Color(0xFFE88D45),
-            secondaryContainer: brightness == Brightness.light
-                ? const Color(0xFFFFF1B8)
-                : const Color(0xFF4A3A0A),
-            onSecondaryContainer: brightness == Brightness.light
-                ? const Color(0xFF493A00)
-                : const Color(0xFFFFE9A0),
-            tertiaryContainer: brightness == Brightness.light
-                ? const Color(0xFFFFE2CC)
-                : const Color(0xFF55321C),
-            onTertiaryContainer: brightness == Brightness.light
-                ? const Color(0xFF6A3200)
-                : const Color(0xFFFFD8B8),
-          ),
-      scaffoldBackgroundColor: brightness == Brightness.light
-          ? const Color(0xFFF6F7F2)
-          : const Color(0xFF101712),
-      appBarTheme: AppBarTheme(
-        centerTitle: false,
-        scrolledUnderElevation: 0,
-        backgroundColor: brightness == Brightness.light
-            ? const Color(0xFFF6F7F2)
-            : const Color(0xFF101712),
-        surfaceTintColor: Colors.transparent,
-      ),
-      navigationBarTheme: NavigationBarThemeData(
-        height: 76,
-        backgroundColor: brightness == Brightness.light
-            ? const Color(0xFFFFFFFF)
-            : const Color(0xFF171F1A),
-        indicatorColor: ColorScheme.fromSeed(
-          seedColor: seedColor,
-          brightness: brightness,
-        ).primaryContainer,
-        labelTextStyle: WidgetStatePropertyAll(
-          TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: brightness == Brightness.light
-                ? const Color(0xFF33413A)
-                : const Color(0xFFE2E9E3),
-          ),
-        ),
-      ),
-      cardTheme: CardThemeData(
-        elevation: 0,
-        margin: EdgeInsets.zero,
-        color: brightness == Brightness.light
-            ? const Color(0xFFFFFFFF)
-            : const Color(0xFF171F1A),
-        surfaceTintColor: Colors.transparent,
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: brightness == Brightness.light
-            ? const Color(0xFFFFFFFF)
-            : const Color(0xFF171F1A),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(
-            color: brightness == Brightness.light
-                ? const Color(0xFFE2E8E2)
-                : const Color(0xFF344039),
-          ),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(
-            color: ColorScheme.fromSeed(
-              seedColor: seedColor,
-              brightness: brightness,
-            ).primary,
-            width: 1.5,
-          ),
-        ),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 18,
-          vertical: 16,
-        ),
-      ),
-      filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          minimumSize: const Size(48, 48),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-          textStyle: const TextStyle(fontWeight: FontWeight.w700),
-        ),
-      ),
-      snackBarTheme: SnackBarThemeData(
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      ),
-    );
-
     return MaterialApp.router(
-      title: 'Local Shops Marketplace',
+      title: 'MarketPlace',
       debugShowCheckedModeBanner: false,
-      theme: theme(Brightness.light),
-      darkTheme: theme(Brightness.dark),
+      theme: brandTheme(Brightness.light),
+      darkTheme: brandTheme(Brightness.dark),
       themeMode: preferences.themeMode,
       routerConfig: router,
       builder: (context, child) {
         final media = MediaQuery.of(context);
+        final page = child ?? const SizedBox.shrink();
         return MediaQuery(
           data: media.copyWith(
             textScaler: TextScaler.linear(preferences.largeText ? 1.18 : 1),
           ),
-          child: child ?? const SizedBox.shrink(),
+          child: kIsWeb ? PhoneColumn(child: page) : page,
         );
       },
     );

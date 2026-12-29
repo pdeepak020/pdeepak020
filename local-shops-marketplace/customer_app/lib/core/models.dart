@@ -4,18 +4,27 @@ class UserProfile {
     required this.phone,
     required this.name,
     required this.role,
+    this.isSample = false,
+    this.businessName,
+    this.gstin,
   });
 
   final int id;
   final String phone;
   final String name;
   final String role;
+  final bool isSample;
+  final String? businessName;
+  final String? gstin;
 
   factory UserProfile.fromJson(Map<String, dynamic> json) => UserProfile(
     id: json['id'] as int,
     phone: json['phone'] as String,
     name: json['full_name'] as String? ?? '',
     role: json['role'] as String,
+    isSample: json['is_sample'] as bool? ?? false,
+    businessName: json['business_name'] as String?,
+    gstin: json['gstin'] as String?,
   );
 }
 
@@ -31,8 +40,10 @@ class Shop {
     required this.openingTime,
     required this.closingTime,
     required this.isSample,
+    this.isApproved = true,
   });
 
+  final bool isApproved;
   final int id;
   final String name;
   final String category;
@@ -55,6 +66,7 @@ class Shop {
     openingTime: json['opening_time'] as String? ?? '',
     closingTime: json['closing_time'] as String? ?? '',
     isSample: json['is_sample'] as bool? ?? false,
+    isApproved: json['is_approved'] as bool? ?? true,
   );
 }
 
@@ -71,8 +83,21 @@ class Product {
     required this.stockQuantity,
     required this.isAvailable,
     required this.isSample,
+    this.bulkMinQuantity,
+    this.bulkPricePaise,
+    this.packSize = '',
+    this.nutrition = const {},
   });
 
+  final int? bulkMinQuantity;
+  final int? bulkPricePaise;
+
+  /// What one unit holds, such as "400 g". Empty when the unit says it.
+  final String packSize;
+
+  /// Pack numbers for 100 g or 100 ml, such as `sugar_g`. Unknown ones are
+  /// left out.
+  final Map<String, double> nutrition;
   final int id;
   final int shopId;
   final String name;
@@ -97,7 +122,22 @@ class Product {
     stockQuantity: json['stock_quantity'] as int,
     isAvailable: json['is_available'] as bool? ?? false,
     isSample: json['is_sample'] as bool? ?? false,
+    bulkMinQuantity: json['bulk_min_quantity'] as int?,
+    bulkPricePaise: json['bulk_price_paise'] as int?,
+    packSize: json['pack_size'] as String? ?? '',
+    nutrition: {
+      for (final MapEntry(:key, :value)
+          in (json['nutrition'] as Map<String, dynamic>? ?? const {}).entries)
+        if (value is num) key: value.toDouble(),
+    },
   );
+
+  /// The size to show, such as "400 g" or "1 kg".
+  String get sizeLabel => packSize.isEmpty ? '1 $unit' : packSize;
+
+  int get discountPercent => mrpPaise <= pricePaise
+      ? 0
+      : ((mrpPaise - pricePaise) * 100 / mrpPaise).round();
 }
 
 class ShopInventoryProduct {
@@ -107,8 +147,16 @@ class ShopInventoryProduct {
     required this.expiryDate,
     required this.bulkMinQuantity,
     required this.bulkPricePaise,
+    this.barcode,
+    this.gstPercent = 0,
+    this.isBlocked = false,
+    this.blockReason,
   });
 
+  final String? barcode;
+  final int gstPercent;
+  final bool isBlocked;
+  final String? blockReason;
   final Product product;
   final int lowStockThreshold;
   final String? expiryDate;
@@ -122,6 +170,10 @@ class ShopInventoryProduct {
         expiryDate: json['expiry_date'] as String?,
         bulkMinQuantity: json['bulk_min_quantity'] as int?,
         bulkPricePaise: json['bulk_price_paise'] as int?,
+        barcode: json['barcode'] as String?,
+        gstPercent: json['gst_percent'] as int? ?? 0,
+        isBlocked: json['is_blocked'] as bool? ?? false,
+        blockReason: json['block_reason'] as String?,
       );
 }
 
@@ -209,7 +261,14 @@ class ShopProfile {
     required this.accountHolderName,
     required this.isApproved,
     required this.isSample,
+    this.prepMinutes = 15,
+    this.latitude,
+    this.longitude,
   });
+
+  final int prepMinutes;
+  final double? latitude;
+  final double? longitude;
 
   final int id;
   final String name;
@@ -243,6 +302,9 @@ class ShopProfile {
     accountHolderName: json['account_holder_name'] as String?,
     isApproved: json['is_approved'] as bool,
     isSample: json['is_sample'] as bool,
+    prepMinutes: json['prep_minutes'] as int? ?? 15,
+    latitude: (json['latitude'] as num?)?.toDouble(),
+    longitude: (json['longitude'] as num?)?.toDouble(),
   );
 }
 
@@ -420,24 +482,6 @@ class ShopEarnings {
   );
 }
 
-class ProductOffer {
-  const ProductOffer({
-    required this.product,
-    required this.shopName,
-    required this.discountPercent,
-  });
-
-  final Product product;
-  final String shopName;
-  final int discountPercent;
-
-  factory ProductOffer.fromJson(Map<String, dynamic> json) => ProductOffer(
-    product: Product.fromJson(json['product'] as Map<String, dynamic>),
-    shopName: json['shop_name'] as String,
-    discountPercent: json['discount_percent'] as int,
-  );
-}
-
 class CartLine {
   const CartLine({
     required this.id,
@@ -452,7 +496,12 @@ class CartLine {
     required this.lineTotalPaise,
     required this.availableQuantity,
     required this.isAvailable,
+    this.imageUrl,
+    this.packSize = '',
   });
+
+  final String? imageUrl;
+  final String packSize;
 
   final int id;
   final int productId;
@@ -480,8 +529,13 @@ class CartLine {
     lineTotalPaise: json['line_total_paise'] as int,
     availableQuantity: json['available_quantity'] as int,
     isAvailable: json['is_available'] as bool,
+    imageUrl: json['image_url'] as String?,
+    packSize: json['pack_size'] as String? ?? '',
   );
 }
+
+/// The customer's delivery fee for each shop in an order.
+const deliveryFeePerShopPaise = 1000;
 
 class ShoppingCart {
   const ShoppingCart({
@@ -493,6 +547,17 @@ class ShoppingCart {
   final List<CartLine> items;
   final int itemCount;
   final int subtotalPaise;
+
+  /// Lines by shop, in the order they were added.
+  Map<int, List<CartLine>> get byShop {
+    final shops = <int, List<CartLine>>{};
+    for (final line in items) {
+      (shops[line.shopId] ??= []).add(line);
+    }
+    return shops;
+  }
+
+  int get deliveryPaise => byShop.length * deliveryFeePerShopPaise;
 
   factory ShoppingCart.fromJson(Map<String, dynamic> json) => ShoppingCart(
     items: (json['items'] as List<dynamic>)
@@ -539,7 +604,20 @@ class SavedListItem {
 }
 
 class SavedList {
-  const SavedList({required this.id, required this.name, required this.items});
+  const SavedList({
+    required this.id,
+    required this.name,
+    required this.items,
+    this.isOwner = true,
+    this.ownerName = '',
+    this.shareCode,
+    this.memberCount = 0,
+  });
+
+  final bool isOwner;
+  final String ownerName;
+  final String? shareCode;
+  final int memberCount;
 
   final int id;
   final String name;
@@ -551,6 +629,10 @@ class SavedList {
     items: (json['items'] as List<dynamic>)
         .map((item) => SavedListItem.fromJson(item as Map<String, dynamic>))
         .toList(),
+    isOwner: json['is_owner'] as bool? ?? true,
+    ownerName: json['owner_name'] as String? ?? '',
+    shareCode: json['share_code'] as String?,
+    memberCount: json['member_count'] as int? ?? 0,
   );
 }
 
@@ -577,6 +659,7 @@ class ParsedListItem {
         json['normalized_name'] as String? ?? json['name'] as String,
     quantity: (json['quantity'] as num).toDouble(),
     unit: json['unit'] as String?,
+    brandPreference: json['brand_preference'] as String?,
     allowSubstitution: json['allow_substitution'] as bool? ?? true,
   );
 
@@ -590,7 +673,10 @@ class ParsedListItem {
     bool clearBrandPreference = false,
   }) => ParsedListItem(
     name: name ?? this.name,
-    normalizedName: normalizedName,
+    // A corrected name replaces what the list reader understood.
+    normalizedName: name == null || name == this.name
+        ? normalizedName
+        : name.trim().toLowerCase(),
     quantity: quantity ?? this.quantity,
     unit: clearUnit ? null : unit ?? this.unit,
     brandPreference: clearBrandPreference
@@ -601,6 +687,8 @@ class ParsedListItem {
 
   Map<String, dynamic> toMatchPayload() => {
     'name': name,
+    if (normalizedName.isNotEmpty && normalizedName != name.toLowerCase())
+      'search_name': normalizedName,
     'quantity': quantity,
     if (unit != null) 'unit': unit,
     if (brandPreference?.trim().isNotEmpty == true)
@@ -617,7 +705,26 @@ class MatchedLine {
     required this.product,
     required this.productQuantity,
     required this.lineTotalPaise,
+    this.brandPick,
+    this.wantedBrand,
+    this.brandRating,
+    this.brandRatingCount = 0,
+    this.brandBuyers = 0,
+    this.brandGapPaise = 0,
   });
+
+  /// `best`, `yours` (the customer named it), `other`, or null when there was
+  /// no brand to choose.
+  final String? brandPick;
+  final String? wantedBrand;
+  final double? brandRating;
+  final int brandRatingCount;
+
+  /// Different people who got it in the last 90 days.
+  final int brandBuyers;
+
+  /// What missing the wanted brand is worth. Only for ranking, never shown.
+  final int brandGapPaise;
 
   final String requestedName;
   final double requestedQuantity;
@@ -635,6 +742,12 @@ class MatchedLine {
         : Product.fromJson(json['product'] as Map<String, dynamic>),
     productQuantity: (json['product_quantity'] as num?)?.toDouble(),
     lineTotalPaise: json['line_total_paise'] as int?,
+    brandPick: json['brand_pick'] as String?,
+    wantedBrand: json['wanted_brand'] as String?,
+    brandRating: (json['brand_rating'] as num?)?.toDouble(),
+    brandRatingCount: json['brand_rating_count'] as int? ?? 0,
+    brandBuyers: json['brand_buyers'] as int? ?? 0,
+    brandGapPaise: json['brand_gap_paise'] as int? ?? 0,
   );
 }
 
@@ -648,7 +761,17 @@ class ShopMatch {
     required this.missingItems,
     required this.lines,
     required this.isComplete,
+    this.deliveryFeePaise = 0,
+    this.shopContributionPaise = 0,
+    this.etaMinutes = 0,
   });
+
+  final int deliveryFeePaise;
+  final int shopContributionPaise;
+  final int etaMinutes;
+
+  /// What the customer pays: items and delivery.
+  int get totalPaise => subtotalPaise + deliveryFeePaise;
 
   final Shop shop;
   final int matchedItems;
@@ -670,6 +793,9 @@ class ShopMatch {
         .map((row) => MatchedLine.fromJson(row as Map<String, dynamic>))
         .toList(),
     isComplete: json['is_complete'] as bool,
+    deliveryFeePaise: json['delivery_fee_paise'] as int? ?? 0,
+    shopContributionPaise: json['shop_contribution_paise'] as int? ?? 0,
+    etaMinutes: json['eta_minutes'] as int? ?? 0,
   );
 }
 
@@ -702,7 +828,19 @@ class SplitShopMatchResult {
     required this.subtotalPaise,
     required this.missingItems,
     required this.savedPaiseVsBestSingle,
+    this.deliveryFeePaise = 0,
+    this.shopContributionPaise = 0,
+    this.etaMinutes = 0,
+    this.extraPickupMinutes = 0,
   });
+
+  final int deliveryFeePaise;
+  final int shopContributionPaise;
+  final int etaMinutes;
+  final int extraPickupMinutes;
+
+  /// What the customer pays: items and delivery.
+  int get totalPaise => subtotalPaise + deliveryFeePaise;
 
   final List<SplitShopMatch> shops;
   final int matchedItems;
@@ -723,6 +861,10 @@ class SplitShopMatchResult {
         subtotalPaise: json['subtotal_paise'] as int,
         missingItems: (json['missing_items'] as List<dynamic>).cast<String>(),
         savedPaiseVsBestSingle: json['saved_paise_vs_best_single'] as int?,
+        deliveryFeePaise: json['delivery_fee_paise'] as int? ?? 0,
+        shopContributionPaise: json['shop_contribution_paise'] as int? ?? 0,
+        etaMinutes: json['eta_minutes'] as int? ?? 0,
+        extraPickupMinutes: json['extra_pickup_minutes'] as int? ?? 0,
       );
 }
 
@@ -734,7 +876,11 @@ class ShopComparisonResult {
     required this.fastestNearby,
     required this.comparisons,
     required this.estimateNote,
+    this.bestBrandSplit,
   });
+
+  /// The best brands from up to three shops.
+  final SplitShopMatchResult? bestBrandSplit;
 
   final int itemCount;
   final ShopMatch? bestShop;
@@ -753,6 +899,11 @@ class ShopComparisonResult {
             ? null
             : SplitShopMatchResult.fromJson(
                 json['cheapest_split'] as Map<String, dynamic>,
+              ),
+        bestBrandSplit: json['best_brand_split'] == null
+            ? null
+            : SplitShopMatchResult.fromJson(
+                json['best_brand_split'] as Map<String, dynamic>,
               ),
         fastestNearby: json['fastest_nearby'] == null
             ? null
@@ -810,6 +961,36 @@ class OrderTimelineEvent {
       );
 }
 
+/// A replacement the shop offered; the customer must accept it first.
+class OfferedSubstitute {
+  const OfferedSubstitute({
+    required this.name,
+    required this.quantity,
+    required this.unit,
+    required this.lineTotalPaise,
+  });
+
+  final String name;
+  final int quantity;
+  final String unit;
+  final int lineTotalPaise;
+
+  factory OfferedSubstitute.fromJson(Map<String, dynamic> json) =>
+      OfferedSubstitute(
+        name: _nameWithBrand(json),
+        quantity: json['quantity'] as int,
+        unit: json['unit'] as String,
+        lineTotalPaise: json['line_total_paise'] as int,
+      );
+}
+
+/// "Aashirvaad Wheat flour", so the shop and customer see the same brand.
+String _nameWithBrand(Map<String, dynamic> json) {
+  final name = json['product_name'] as String;
+  final brand = json['brand'] as String? ?? '';
+  return brand.isEmpty || brand == 'Local' ? name : '$brand $name';
+}
+
 class OrderProductLine {
   const OrderProductLine({
     required this.name,
@@ -817,7 +998,23 @@ class OrderProductLine {
     required this.unit,
     required this.unitPricePaise,
     required this.lineTotalPaise,
+    this.id,
+    this.productId,
+    this.isPacked = false,
+    this.substitute,
+    this.brand = '',
   });
+
+  final String brand;
+
+  /// Unbranded goods have nothing to rate.
+  bool get canRateBrand =>
+      productId != null && brand.isNotEmpty && brand != 'Local';
+
+  final int? id;
+  final int? productId;
+  final bool isPacked;
+  final OfferedSubstitute? substitute;
 
   final String name;
   final double quantity;
@@ -827,7 +1024,16 @@ class OrderProductLine {
 
   factory OrderProductLine.fromJson(Map<String, dynamic> json) =>
       OrderProductLine(
-        name: json['product_name'] as String,
+        id: json['id'] as int?,
+        productId: json['product_id'] as int?,
+        isPacked: json['is_packed'] as bool? ?? false,
+        substitute: json['substitute'] == null
+            ? null
+            : OfferedSubstitute.fromJson(
+                json['substitute'] as Map<String, dynamic>,
+              ),
+        brand: json['brand'] as String? ?? '',
+        name: _nameWithBrand(json),
         quantity: (json['quantity'] as num).toDouble(),
         unit: json['unit'] as String,
         unitPricePaise: json['unit_price_paise'] as int,
@@ -849,7 +1055,15 @@ class ShopOrderRecord {
     required this.rejectionReason,
     required this.items,
     required this.events,
+    this.riderName,
+    this.riderPhone,
+    this.readyBy,
   });
+
+  final DateTime? readyBy;
+
+  final String? riderName;
+  final String? riderPhone;
 
   final int id;
   final int shopId;
@@ -877,6 +1091,9 @@ class ShopOrderRecord {
     shopContributionPaise: json['shop_delivery_contribution_paise'] as int,
     totalPaise: json['total_paise'] as int,
     rejectionReason: json['rejection_reason'] as String?,
+    riderName: json['rider_name'] as String?,
+    riderPhone: json['rider_phone'] as String?,
+    readyBy: DateTime.tryParse(json['ready_by'] as String? ?? ''),
     items: (json['items'] as List<dynamic>)
         .map((row) => OrderProductLine.fromJson(row as Map<String, dynamic>))
         .toList(),

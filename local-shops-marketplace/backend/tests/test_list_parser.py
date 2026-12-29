@@ -53,3 +53,11 @@ def test_parses_devanagari_and_quantity_after_item():
 
 def test_ignores_empty_lines_and_invalid_zero_quantities():
     assert parse_list_text(" \n• 0 kg sugar\n\n") == []
+
+
+def test_everyday_words_and_larger_numbers():
+    rows = parse_list_text("bees packet agarbatti, dhai kilo chini, डेढ़ किलो अरहर दाल, pachas matchbox, haldi")
+    assert [(row["normalized_name"], row["quantity"], row["unit"]) for row in rows] == [
+        ("incense sticks", 20, "packet"), ("sugar", 2.5, "kg"), ("toor dal", 1.5, "kg"),
+        ("matchbox", 50, None), ("turmeric powder", 1, None),
+    ]

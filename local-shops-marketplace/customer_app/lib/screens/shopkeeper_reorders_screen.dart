@@ -128,11 +128,12 @@ class _ShopkeeperReordersScreenState
       ref.invalidate(shopPurchaseOrdersProvider);
       ref.invalidate(shopInventoryProvider);
       ref.invalidate(shopDashboardProvider);
+      ref.invalidate(shopInsightsProvider);
       if (mounted) {
         _showMessage(
           localizedText(
             'Stock received and inventory updated.',
-            'स्टॉक मिल गया और इन्वेंटरी अपडेट हो गई।',
+            'माल मिल गया और स्टॉक में जुड़ गया।',
             useHindi: useHindi,
           ),
         );
@@ -382,8 +383,8 @@ class _ShopkeeperReordersScreenState
                                     ),
                                 decoration: InputDecoration(
                                   labelText: localizedText(
-                                    'Supplier cost per unit (₹)',
-                                    'एक इकाई का सप्लायर दाम (₹)',
+                                    'Supplier cost per unit (Rs)',
+                                    'एक इकाई का सप्लायर दाम (Rs)',
                                     useHindi: useHindi,
                                   ),
                                 ),
@@ -447,7 +448,7 @@ class _ShopkeeperReordersScreenState
                     child: Text(
                       localizedText(
                         'Your created orders will be saved here.',
-                        'आपके सप्लायर ऑर्डर यहाँ सेव होंगे।',
+                        'आपके सप्लायर ऑर्डर यहाँ दिखेंगे।',
                         useHindi: useHindi,
                       ),
                     ),

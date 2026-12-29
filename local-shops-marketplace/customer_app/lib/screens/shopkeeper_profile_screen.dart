@@ -5,6 +5,7 @@ import '../core/api_client.dart';
 import '../core/models.dart';
 import '../core/providers.dart';
 import '../core/texts.dart';
+import '../widgets/account_actions.dart';
 import '../widgets/common.dart';
 
 class ShopkeeperProfileScreen extends ConsumerStatefulWidget {
@@ -29,6 +30,9 @@ class _ShopkeeperProfileScreenState
   final _fssai = TextEditingController();
   final _ifsc = TextEditingController();
   final _accountHolder = TextEditingController();
+  final _prep = TextEditingController();
+  final _latitude = TextEditingController();
+  final _longitude = TextEditingController();
   int? _loadedProfileId;
   bool _isSaving = false;
 
@@ -45,6 +49,9 @@ class _ShopkeeperProfileScreenState
     _fssai.dispose();
     _ifsc.dispose();
     _accountHolder.dispose();
+    _prep.dispose();
+    _latitude.dispose();
+    _longitude.dispose();
     super.dispose();
   }
 
@@ -58,6 +65,9 @@ class _ShopkeeperProfileScreenState
     _closing.text = profile.closingTime;
     _radius.text = profile.deliveryRadiusKm.toString();
     _gstin.text = profile.gstin ?? '';
+    _prep.text = '${profile.prepMinutes}';
+    _latitude.text = profile.latitude?.toString() ?? '';
+    _longitude.text = profile.longitude?.toString() ?? '';
     _pan.text = profile.pan ?? '';
     _fssai.text = profile.fssaiLicense ?? '';
     _ifsc.text = profile.bankIfsc ?? '';
@@ -68,6 +78,35 @@ class _ShopkeeperProfileScreenState
     if (!_formKey.currentState!.validate()) return;
     final radius = double.tryParse(_radius.text.trim());
     if (radius == null || !radius.isFinite) return;
+    final prep = int.tryParse(_prep.text.trim());
+    final latitude = double.tryParse(_latitude.text.trim());
+    final longitude = double.tryParse(_longitude.text.trim());
+    final hasLocation =
+        _latitude.text.trim().isNotEmpty || _longitude.text.trim().isNotEmpty;
+    if (prep == null || prep < 5 || prep > 240) {
+      showMessage(
+        context,
+        ref.trNow(
+          'Packing time must be 5 to 240 minutes.',
+          'पैकिंग का समय 5 से 240 मिनट रखें।',
+        ),
+      );
+      return;
+    }
+    if (hasLocation &&
+        (latitude == null ||
+            longitude == null ||
+            latitude.abs() > 90 ||
+            longitude.abs() > 180)) {
+      showMessage(
+        context,
+        ref.trNow(
+          'Check both map numbers, or leave both empty.',
+          'नक्शे के दोनों नंबर जाँचें, या दोनों खाली छोड़ें।',
+        ),
+      );
+      return;
+    }
     setState(() => _isSaving = true);
     try {
       await ref
@@ -81,6 +120,9 @@ class _ShopkeeperProfileScreenState
               'opening_time': _opening.text.trim(),
               'closing_time': _closing.text.trim(),
               'delivery_radius_km': radius,
+              'prep_minutes': prep,
+              'latitude': latitude,
+              'longitude': longitude,
               'gstin': _gstin.text.trim().isEmpty ? null : _gstin.text.trim(),
               'pan': _pan.text.trim().isEmpty ? null : _pan.text.trim(),
               'fssai_license': _fssai.text.trim().isEmpty
@@ -99,7 +141,7 @@ class _ShopkeeperProfileScreenState
             content: Text(
               localizedText(
                 'Shop profile saved.',
-                'दुकान की जानकारी सेव हो गई।',
+                'दुकान की जानकारी सहेज ली गई।',
                 useHindi: useHindi,
               ),
             ),
@@ -168,6 +210,7 @@ class _ShopkeeperProfileScreenState
         title: Text(
           localizedText('Shop profile', 'दुकान की जानकारी', useHindi: useHindi),
         ),
+        actions: const [AccountActions()],
       ),
       body: profile.when(
         loading: () => const LoadingPanel(),
@@ -303,6 +346,36 @@ class _ShopkeeperProfileScreenState
                           required: true,
                           number: true,
                         ),
+                        _profileField(
+                          _prep,
+                          localizedText(
+                            'Usual packing time (minutes)',
+                            'पैक करने में लगने वाला समय (मिनट)',
+                            useHindi: useHindi,
+                          ),
+                          required: true,
+                          number: true,
+                        ),
+                        Text(
+                          localizedText(
+                            'Map location for rider times. In Google Maps, press and hold on your shop to see these numbers.',
+                            'राइडर के समय के लिए नक्शे की जगह। Google Maps में अपनी दुकान पर दबाकर रखें, ये नंबर दिखेंगे।',
+                            useHindi: useHindi,
+                          ),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _profileField(_latitude, 'Latitude'),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: _profileField(_longitude, 'Longitude'),
+                            ),
+                          ],
+                        ),
                         const Divider(height: 28),
                         Text(
                           localizedText(
@@ -366,7 +439,7 @@ class _ShopkeeperProfileScreenState
                               : Text(
                                   localizedText(
                                     'Save shop details',
-                                    'जानकारी सेव करें',
+                                    'जानकारी सहेजें',
                                     useHindi: useHindi,
                                   ),
                                 ),

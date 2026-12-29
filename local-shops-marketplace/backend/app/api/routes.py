@@ -11,16 +11,20 @@ from app.core.security import create_access_token, hash_otp, verify_otp_hash
 from app.db.session import get_db
 from app.models import (
     CartItem, MissedDemand, OtpChallenge, Product, Role, SavedList, SavedListItem,
+    SavedListMember,
     Shop, ShopCategory, ShoppingCart, User,
 )
 from app.schemas import (
-    CartBulkInput, CartItemInput, CartItemRead, CartQuantityInput, CartRead, ListTextInput, MatchRequest,
+    AdminShopRead, CartBulkInput, CartDealsRead, CartItemInput, CartItemRead, CartQuantityInput, CartRead, ListTextInput, MatchRequest,
     MatchResponse, OtpRequested, OtpRequest, OtpVerify, ParsedListResponse, ProductOfferRead,
     ProductRead, SavedListCreate, SavedListRead, SavedListUpdate, ShopApproval, ShopRead,
     TokenRead, UserRead,
 )
-from app.services.list_parser import normalize_item_name, parse_list_text
+from app.services.deals import cart_deals
+from app.services.list_parser import normalize_item_name
+from app.services.list_reader import read_list
 from app.services.otp import deliver_otp
+from app.services.pricing import unit_price_paise
 from app.services.shop_matching import compare_shops
 
 router = APIRouter()
@@ -40,6 +44,15 @@ def ready(db: Session = Depends(get_db)):
 @router.post("/auth/otp/request", response_model=OtpRequested, status_code=status.HTTP_202_ACCEPTED)
 def request_otp(payload: OtpRequest, db: Session = Depends(get_db)):
     now = datetime.now(timezone.utc)
+    if not settings.is_development:
+        recent = db.query(OtpChallenge.id).filter(
+            OtpChallenge.phone == payload.phone,
+            OtpChallenge.created_at > now - timedelta(minutes=10),
+        ).count()
+        if recent >= 5:
+            raise HTTPException(
+                status_code=429, detail="Too many codes requested. Please wait 10 minutes."
+            )
     challenge_id = secrets.token_urlsafe(24)
     code = settings.dev_otp if settings.is_development else f"{secrets.randbelow(1_000_000):06d}"
     deliver_otp(payload.phone, code)
@@ -170,8 +183,9 @@ def list_offers(db: Session = Depends(get_db)):
 def parse_shopping_list(
     payload: ListTextInput,
     _user: User = Depends(require_roles(Role.customer)),
+    db: Session = Depends(get_db),
 ):
-    items = parse_list_text(payload.text)
+    items = read_list(db, payload.text)
     if not items:
         raise HTTPException(
             status_code=422,
@@ -270,10 +284,12 @@ def cart_response(cart: ShoppingCart) -> CartRead:
             shop_name=product.shop.name,
             product_name=product.name,
             brand=product.brand,
+            image_url=product.image_url,
             unit=product.unit,
+            pack_size=product.pack_size,
             quantity=row.quantity,
-            unit_price_paise=product.price_paise,
-            line_total_paise=row.quantity * product.price_paise,
+            unit_price_paise=unit_price_paise(product, row.quantity),
+            line_total_paise=row.quantity * unit_price_paise(product, row.quantity),
             available_quantity=product.stock_quantity,
             is_available=available,
         ))
@@ -322,6 +338,52 @@ def add_cart_item(
         row.quantity = new_quantity
     else:
         cart.items.append(CartItem(product_id=product.id, quantity=payload.quantity))
+    db.commit()
+    return cart_response(get_or_create_cart(db, user.id))
+
+
+@router.get("/cart/deals", response_model=CartDealsRead)
+def read_cart_deals(
+    user: User = Depends(require_roles(Role.customer)),
+    db: Session = Depends(get_db),
+):
+    """The best, cheapest, fastest and one-shop ways to buy this cart."""
+    return cart_deals(db, get_or_create_cart(db, user.id).items)
+
+
+@router.put("/cart/items", response_model=CartRead)
+def replace_cart_items(
+    payload: CartBulkInput,
+    user: User = Depends(require_roles(Role.customer)),
+    db: Session = Depends(get_db),
+):
+    """Swap the whole cart for a chosen deal, or put the old cart back."""
+    wanted = {item.product_id: item.quantity for item in payload.items}
+    if len(wanted) != len(payload.items):
+        raise HTTPException(status_code=422, detail="Each product can appear only once in a cart.")
+    cart = get_or_create_cart(db, user.id)
+    products = (
+        db.query(Product).options(selectinload(Product.shop))
+        .filter(Product.id.in_(sorted(wanted))).order_by(Product.id).with_for_update().all()
+    )
+    if len(products) != len(wanted) or any(
+        not product.is_available or not product.shop.is_approved
+        or product.stock_quantity < wanted[product.id]
+        for product in products
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Stock changed while you were choosing. Your cart is the same as before.",
+        )
+    kept = {row.product_id: row for row in cart.items if row.product_id in wanted}
+    for row in list(cart.items):
+        if row.product_id not in wanted:
+            cart.items.remove(row)
+    for product_id, quantity in wanted.items():
+        if product_id in kept:
+            kept[product_id].quantity = quantity
+        else:
+            cart.items.append(CartItem(product_id=product_id, quantity=quantity))
     db.commit()
     return cart_response(get_or_create_cart(db, user.id))
 
@@ -434,11 +496,38 @@ def clear_cart(
     return cart_response(get_or_create_cart(db, user.id))
 
 
-def owned_list(db: Session, list_id: int, user_id: int) -> SavedList:
-    saved_list = (
-        db.query(SavedList).options(selectinload(SavedList.items))
-        .filter(SavedList.id == list_id, SavedList.user_id == user_id).one_or_none()
+def _accessible_lists(db: Session, user_id: int):
+    """Lists the person owns or joined with a family code."""
+    return (
+        db.query(SavedList)
+        .options(
+            selectinload(SavedList.items), selectinload(SavedList.members),
+            selectinload(SavedList.owner),
+        )
+        .filter(or_(
+            SavedList.user_id == user_id,
+            SavedList.id.in_(
+                db.query(SavedListMember.saved_list_id).filter(SavedListMember.user_id == user_id)
+            ),
+        ))
     )
+
+
+def list_read(saved_list: SavedList, user_id: int) -> SavedListRead:
+    is_owner = saved_list.user_id == user_id
+    return SavedListRead(
+        id=saved_list.id,
+        name=saved_list.name,
+        items=saved_list.items,
+        is_owner=is_owner,
+        owner_name=saved_list.owner.full_name,
+        share_code=saved_list.share_code if is_owner else None,
+        member_count=len(saved_list.members),
+    )
+
+
+def owned_list(db: Session, list_id: int, user_id: int) -> SavedList:
+    saved_list = _accessible_lists(db, user_id).filter(SavedList.id == list_id).one_or_none()
     if saved_list is None:
         raise HTTPException(status_code=404, detail="We couldn't find that saved list.")
     return saved_list
@@ -446,15 +535,13 @@ def owned_list(db: Session, list_id: int, user_id: int) -> SavedList:
 
 @router.get("/lists", response_model=list[SavedListRead])
 def list_saved_lists(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return (
-        db.query(SavedList).options(selectinload(SavedList.items))
-        .filter(SavedList.user_id == user.id).order_by(SavedList.id).all()
-    )
+    rows = _accessible_lists(db, user.id).order_by(SavedList.id).all()
+    return [list_read(row, user.id) for row in rows]
 
 
 @router.get("/lists/{list_id}", response_model=SavedListRead)
 def get_saved_list(list_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return owned_list(db, list_id, user.id)
+    return list_read(owned_list(db, list_id, user.id), user.id)
 
 
 @router.post("/lists", response_model=SavedListRead, status_code=status.HTTP_201_CREATED)
@@ -463,7 +550,7 @@ def create_saved_list(payload: SavedListCreate, user: User = Depends(get_current
     saved_list.items = [SavedListItem(**item.model_dump()) for item in payload.items]
     db.add(saved_list)
     db.commit()
-    return owned_list(db, saved_list.id, user.id)
+    return list_read(owned_list(db, saved_list.id, user.id), user.id)
 
 
 @router.put("/lists/{list_id}", response_model=SavedListRead)
@@ -475,26 +562,38 @@ def update_saved_list(
     saved_list.items.clear()
     saved_list.items.extend(SavedListItem(**item.model_dump()) for item in payload.items)
     db.commit()
-    return owned_list(db, saved_list.id, user.id)
+    return list_read(owned_list(db, saved_list.id, user.id), user.id)
 
 
 @router.delete("/lists/{list_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_saved_list(list_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     saved_list = owned_list(db, list_id, user.id)
-    db.delete(saved_list)
+    if saved_list.user_id == user.id:
+        db.delete(saved_list)
+    else:  # A family member only leaves the shared list.
+        db.query(SavedListMember).filter(
+            SavedListMember.saved_list_id == list_id, SavedListMember.user_id == user.id
+        ).delete()
     db.commit()
 
 
-@router.get("/admin/shops", response_model=list[ShopRead])
+@router.get("/admin/shops", response_model=list[AdminShopRead])
 def admin_shops(
     approved: bool | None = None,
     db: Session = Depends(get_db),
     _admin: User = Depends(require_roles(Role.admin)),
 ):
-    query = db.query(Shop)
+    query = db.query(Shop, User).join(User, User.id == Shop.owner_id)
     if approved is not None:
         query = query.filter(Shop.is_approved.is_(approved))
-    return query.order_by(Shop.name).all()
+    return [
+        AdminShopRead(
+            **ShopRead.model_validate(shop).model_dump(),
+            owner_name=owner.full_name, owner_phone=owner.phone,
+            gstin=shop.gstin, pan=shop.pan, fssai_license=shop.fssai_license,
+        )
+        for shop, owner in query.order_by(Shop.name)
+    ]
 
 
 @router.patch("/admin/shops/{shop_id}/approval", response_model=ShopRead)

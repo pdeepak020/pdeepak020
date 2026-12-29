@@ -1,398 +1,382 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../core/best_plan.dart';
+import '../core/catalogue_models.dart';
+import '../core/design.dart';
+import '../core/models.dart';
+import '../core/product_pictures.dart';
 import '../core/providers.dart';
+import '../core/ready_lists.dart';
 import '../core/texts.dart';
+import '../widgets/account_actions.dart';
+import '../widgets/active_order_card.dart';
+import '../widgets/best_plan_card.dart';
 import '../widgets/common.dart';
+import '../widgets/input_bar.dart';
+import '../widgets/product_card.dart';
+import '../widgets/reorder_button.dart';
 
-class _Category {
-  const _Category(this.value, this.english, this.hindi);
+const _nearby = (category: null, query: null);
 
-  final String value;
-  final String english;
-  final String hindi;
-}
+/// Aisles shown on Home; the Explore tab has all of them.
+const _aislesOnHome = 8;
 
-const _categories = [
-  _Category('kirana', 'Grocery', 'किराना'),
-  _Category('hardware', 'Hardware', 'हार्डवेयर'),
-  _Category('pooja', 'Pooja', 'पूजा'),
-  _Category('wholesale', 'Wholesale', 'थोक'),
-  _Category('nursery', 'Plants', 'नर्सरी'),
-  _Category('medical', 'Medical', 'दवा'),
-  _Category(
-    'stationery_electrical',
-    'Stationery / Electrical',
-    'स्टेशनरी / इलेक्ट्रिकल',
-  ),
-  _Category('bakery', 'Bakery', 'बेकरी'),
-];
-
-class HomeScreen extends ConsumerStatefulWidget {
+class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
 
   @override
-  ConsumerState<HomeScreen> createState() => _HomeScreenState();
-}
-
-class _HomeScreenState extends ConsumerState<HomeScreen> {
-  final _search = TextEditingController();
-
-  @override
-  void dispose() {
-    _search.dispose();
-    super.dispose();
-  }
-
-  void _searchShops(String query) {
-    final trimmed = query.trim();
-    if (trimmed.isNotEmpty) {
-      context.go('/shops?q=${Uri.encodeQueryComponent(trimmed)}');
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tr = ref.tr;
     final useHindi = ref.watch(preferencesProvider).useHindi;
-    final shops = ref.watch(shopsProvider((category: null, query: null)));
-    final offers = ref.watch(offersProvider);
+    final checkouts = ref.watch(checkoutsProvider).valueOrNull ?? const [];
+    final activeOrder = checkouts.where(isActiveCheckout).firstOrNull;
+    final lastOrder = checkouts
+        .where((checkout) => checkout.status == 'delivered')
+        .firstOrNull;
+    final savedLists = (ref.watch(savedListsProvider).valueOrNull ?? const [])
+        .where((list) => list.items.isNotEmpty)
+        .take(2)
+        .toList();
+    final catalogue = ref.watch(catalogueHomeProvider);
+    final home = catalogue.valueOrNull;
+    List<Widget> rail(String key, String title, {VoidCallback? onTap}) {
+      final items = home?.rails[key] ?? const [];
+      return [
+        if (items.isNotEmpty) ...[
+          _Heading(
+            title: title,
+            action: onTap == null ? null : tr('See all', 'सभी देखें'),
+            onTap: onTap,
+          ),
+          ProductRail(items: items),
+        ],
+      ];
+    }
+
+    final readyChips = [
+      for (final list in readyLists)
+        ActionChip(
+          avatar: Image.asset('assets/icons/${list.picture}.png'),
+          label: Text(tr(list.english, list.hindi)),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+          onPressed: () => context.push(
+            '/list-builder',
+            extra: list.itemsFor(useHindi: useHindi),
+          ),
+        ),
+    ];
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.secondaryContainer,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Icon(
-                Icons.location_on_outlined,
-                color: Theme.of(context).colorScheme.onSecondaryContainer,
-              ),
+        toolbarHeight: 74,
+        titleSpacing: 16,
+        title: _DeliveryHeader(home: home),
+        actions: const [NotificationsButton(), _ProfileButton()],
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(62),
+          child: _SearchButton(),
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+        children: [
+          if (activeOrder != null) ...[
+            ActiveOrderCard(checkout: activeOrder),
+            const SizedBox(height: 12),
+          ],
+          _Heading(
+            title: tr('Shop by Category', 'कैटेगरी से चुनें'),
+            action: tr('See all', 'सभी देखें'),
+            onTap: () => context.go('/shops'),
+          ),
+          if (home != null)
+            _AisleTiles(aisles: home.aisles.take(_aislesOnHome).toList())
+          else if (catalogue.hasError)
+            ErrorPanel(
+              message: '${catalogue.error}',
+              onRetry: () => ref.invalidate(catalogueHomeProvider),
+            )
+          else
+            const LoadingPanel(),
+          ...rail('daily', tr('Daily needs', 'रोज़ का सामान')),
+          ...rail(
+            'deals',
+            tr("Today's offers", 'आज के ऑफ़र'),
+            onTap: () => context.push('/offers'),
+          ),
+          ...rail('healthy', tr('Healthy choices', 'सेहतमंद सामान')),
+          if (savedLists.isNotEmpty) ...[
+            _Heading(
+              title: tr('My Saved Lists', 'मेरी लिस्टें'),
+              action: tr('View all', 'सभी देखें'),
+              onTap: () => context.go('/lists'),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    localizedText(
-                      'DELIVERING TO',
-                      'यहाँ डिलीवरी',
-                      useHindi: useHindi,
-                    ),
-                    style: Theme.of(context).textTheme.labelSmall,
-                  ),
-                  Text(
-                    'Delta 1, Greater Noida',
-                    style: Theme.of(context).textTheme.titleSmall,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  for (final (index, list) in savedLists.indexed) ...[
+                    if (index > 0) const SizedBox(width: 12),
+                    Expanded(child: _SavedListCard(list: list)),
+                  ],
                 ],
               ),
             ),
           ],
-        ),
-        actions: [
-          IconButton(
-            tooltip: localizedText(
-              'Account and settings',
-              'खाता और सेटिंग',
-              useHindi: useHindi,
-            ),
-            onPressed: () => context.go('/account'),
-            icon: const Icon(Icons.person_outline),
+          _Heading(title: tr('Ready lists', 'तैयार लिस्ट')),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            clipBehavior: Clip.none,
+            child: Row(spacing: 8, children: readyChips),
           ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-        children: [
-          TextField(
-            controller: _search,
-            textInputAction: TextInputAction.search,
-            onSubmitted: _searchShops,
-            decoration: InputDecoration(
-              filled: true,
-              fillColor: Theme.of(context).colorScheme.surfaceContainerLow,
-              hintText: localizedText(
-                'Find a shop or product',
-                'दुकान या सामान खोजें',
-                useHindi: useHindi,
-              ),
-              prefixIcon: const Icon(Icons.search),
-              suffixIcon: IconButton(
-                tooltip: localizedText('Search', 'खोजें', useHindi: useHindi),
-                onPressed: () => _searchShops(_search.text),
-                icon: const Icon(Icons.arrow_forward),
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          _NeighborhoodBanner(useHindi: useHindi),
-          _TodaysOffersShortcut(
-            offerCount: offers.whenOrNull(data: (items) => items.length),
-            useHindi: useHindi,
-            onTap: () => context.go('/offers'),
-          ),
-          Text(
-            localizedText(
-              'Shop by category',
-              'कैटेगरी से दुकान चुनें',
-              useHindi: useHindi,
-            ),
-            style: Theme.of(context).textTheme.titleLarge
-                ?.copyWith(fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 104,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: _categories.length,
-              separatorBuilder: (context, index) => const SizedBox(width: 10),
-              itemBuilder: (context, index) {
-                final category = _categories[index];
-                final colors = Theme.of(context).colorScheme;
-                return SizedBox(
-                  width: 104,
-                  child: Card(
-                    color: colors.surface,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(20),
-                      onTap: () =>
-                          context.go('/shops?category=${category.value}'),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 8,
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            CategoryIcon(category: category.value, size: 52),
-                            const SizedBox(height: 6),
-                            Text(
-                              localizedText(
-                                category.english,
-                                category.hindi,
-                                useHindi: useHindi,
-                              ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.center,
-                              style: Theme.of(context).textTheme.labelSmall
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                          ],
-                        ),
-                      ),
+          if (lastOrder != null) ...[
+            _Heading(title: tr('Order again', 'फिर से मँगाएँ')),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      lastOrder.orders
+                          .expand((order) => order.items)
+                          .map((item) => item.name)
+                          .join(', '),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleSmall,
                     ),
-                  ),
-                );
-              },
-            ),
-          ),
-          SectionHeading(
-            title: localizedText(
-              'Make your shopping list',
-              'खरीदारी की लिस्ट बनाएँ',
-              useHindi: useHindi,
-            ),
-          ),
-          _ListChoice(
-            icon: Icons.photo_camera_outlined,
-            title: localizedText(
-              'Send a photo',
-              'फ़ोटो भेजें',
-              useHindi: useHindi,
-            ),
-            subtitle: localizedText(
-              'Read a handwritten or printed list',
-              'लिखी या छपी लिस्ट पढ़ें',
-              useHindi: useHindi,
-            ),
-            onTap: () => context.go('/list-builder?mode=photo'),
-            active: true,
-          ),
-          const SizedBox(height: 10),
-          _ListChoice(
-            icon: Icons.mic_none_outlined,
-            title: localizedText(
-              'Speak your list',
-              'बोलकर लिस्ट बनाएँ',
-              useHindi: useHindi,
-            ),
-            subtitle: localizedText(
-              'Speak in Hindi or English',
-              'हिंदी या English में बोलें',
-              useHindi: useHindi,
-            ),
-            onTap: () => context.go('/list-builder?mode=voice'),
-            active: true,
-          ),
-          const SizedBox(height: 10),
-          _ListChoice(
-            icon: Icons.edit_note_outlined,
-            title: localizedText(
-              'Type your list',
-              'लिस्ट टाइप करें',
-              useHindi: useHindi,
-            ),
-            subtitle: localizedText(
-              'Type items, quantities and units',
-              'सामान, मात्रा और इकाई लिखें',
-              useHindi: useHindi,
-            ),
-            onTap: () => context.go('/list-builder?mode=type'),
-            active: true,
-          ),
-          SectionHeading(
-            title: localizedText(
-              'Shops near you',
-              'आपके पास की दुकानें',
-              useHindi: useHindi,
-            ),
-            trailing: TextButton(
-              onPressed: () => context.go('/shops'),
-              child: Text(
-                localizedText('See all', 'सभी देखें', useHindi: useHindi),
+                    const SizedBox(height: 10),
+                    ReorderButton(checkoutId: lastOrder.id),
+                  ],
+                ),
               ),
             ),
+          ],
+          _Heading(
+            title: tr('Nearby Shops', 'पास की दुकानें'),
+            action: tr('See all', 'सभी देखें'),
+            onTap: () => context.go('/shops?view=shops'),
           ),
-          shops.when(
-            loading: () => const LoadingPanel(),
-            error: (error, stack) => ErrorPanel(
-              message: '$error',
-              onRetry: () =>
-                  ref.invalidate(shopsProvider((category: null, query: null))),
-            ),
-            data: (items) => items.isEmpty
+          AsyncPanel(
+            value: ref.watch(shopsProvider(_nearby)),
+            onRetry: () => ref.invalidate(shopsProvider(_nearby)),
+            builder: (shops) => shops.isEmpty
                 ? EmptyPanel(
-                    title: localizedText(
-                      'No shops yet',
-                      'अभी दुकानें नहीं हैं',
-                      useHindi: useHindi,
-                    ),
-                    message: localizedText(
+                    title: tr('No shops yet', 'अभी दुकानें नहीं हैं'),
+                    message: tr(
                       'Please check again soon.',
                       'थोड़ी देर बाद फिर देखें।',
-                      useHindi: useHindi,
                     ),
+                    icon: Icons.storefront_outlined,
                   )
-                : Column(
-                    children: items
-                        .take(3)
-                        .map(
-                          (shop) => Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: ShopCard(
-                              shop: shop,
-                              onTap: () => context.go('/shops/${shop.id}'),
-                            ),
+                : SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    clipBehavior: Clip.none,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final shop in shops.take(6))
+                          Padding(
+                            padding: const EdgeInsets.only(right: 12),
+                            child: _NearbyShopCard(shop: shop),
                           ),
-                        )
-                        .toList(),
+                      ],
+                    ),
                   ),
           ),
-          const SizedBox(height: 10),
-          SampleBadge(),
         ],
       ),
     );
   }
 }
 
-class _TodaysOffersShortcut extends StatelessWidget {
-  const _TodaysOffersShortcut({
-    required this.offerCount,
-    required this.useHindi,
-    required this.onTap,
-  });
+/// How soon something can arrive, and where.
+class _DeliveryHeader extends ConsumerWidget {
+  const _DeliveryHeader({required this.home});
 
-  final int? offerCount;
-  final bool useHindi;
-  final VoidCallback onTap;
+  final CatalogueHome? home;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tr = ref.tr;
+    final text = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;
-    return Card(
-      color: colors.surface,
-      margin: const EdgeInsets.only(bottom: 18),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Padding(
-          padding: const EdgeInsets.all(14),
+    final minutes = home?.fastestMinutes;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => context.push('/addresses'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'MarketPlace',
+            style: text.labelSmall?.copyWith(
+              color: colors.primary,
+              fontWeight: FontWeight.w800,
+              height: 1.2,
+            ),
+          ),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              home == null
+                  ? tr('Shops near you', 'आपके पास की दुकानें')
+                  : minutes == null
+                  ? tr('Shops are closed now', 'अभी दुकानें बंद हैं')
+                  : tr(
+                      'Delivery from $minutes min',
+                      '$minutes मिनट से डिलीवरी',
+                    ),
+              style: text.titleLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+                height: 1.25,
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              Icon(Icons.location_on_rounded, size: 16, color: colors.primary),
+              const SizedBox(width: 3),
+              Flexible(
+                child: Text(
+                  ref.watch(locationProvider),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.bodySmall?.copyWith(height: 1.3),
+                ),
+              ),
+              const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProfileButton extends ConsumerWidget {
+  const _ProfileButton();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final colors = Theme.of(context).colorScheme;
+    final name = ref.watch(authControllerProvider).user?.name ?? '';
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: IconButton(
+        tooltip: ref.tr('Profile', 'प्रोफ़ाइल'),
+        onPressed: () => context.go('/account'),
+        icon: CircleAvatar(
+          radius: 18,
+          backgroundColor: colors.primaryContainer,
+          child: name.isEmpty
+              ? Icon(Icons.person_rounded, color: colors.primary)
+              : Text(
+                  name.characters.first.toUpperCase(),
+                  style: TextStyle(
+                    color: colors.primary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 17,
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One bar for everything: tap it to search, or use a button on the right to
+/// send a whole list by photo, speech or typing.
+class _SearchButton extends ConsumerWidget {
+  const _SearchButton();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tr = ref.tr;
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Material(
+        color: colors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(25),
+          side: BorderSide(color: colors.outlineVariant),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox(
+          height: 50,
           child: Row(
             children: [
-              Container(
-                width: 54,
-                height: 54,
-                decoration: BoxDecoration(
-                  color: colors.secondaryContainer,
-                  borderRadius: BorderRadius.circular(17),
-                ),
-                child: Icon(
-                  Icons.local_offer_rounded,
-                  color: colors.onSecondaryContainer,
-                  size: 28,
-                ),
-              ),
-              const SizedBox(width: 14),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      localizedText(
-                        "Today's offers",
-                        'आज के ऑफ़र',
-                        useHindi: useHindi,
+                child: InkWell(
+                  onTap: () => context.go('/shops?search=1'),
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 14),
+                      Icon(Icons.search_rounded, color: colors.primary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          tr('Search or send a list', 'खोजें या लिस्ट भेजें'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(color: colors.onSurfaceVariant),
+                        ),
                       ),
-                      style: Theme.of(context).textTheme.titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w800),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      localizedText(
-                        'Current prices below MRP',
-                        'MRP से कम मौजूदा दाम',
-                        useHindi: useHindi,
-                      ),
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-              if (offerCount != null && offerCount! > 0) ...[
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: colors.primaryContainer,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    child: Text(
-                      '$offerCount',
-                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                        color: colors.onPrimaryContainer,
-                        fontWeight: FontWeight.w800,
+              for (final (icon, label, color, mode) in [
+                (
+                  Icons.photo_camera_rounded,
+                  tr('Photo of your list', 'लिस्ट की फ़ोटो लें'),
+                  InputWay.photoColor,
+                  'photo',
+                ),
+                (
+                  Icons.mic_rounded,
+                  tr('Speak your list', 'लिस्ट बोलें'),
+                  InputWay.speakColor,
+                  'voice',
+                ),
+                (
+                  Icons.keyboard_rounded,
+                  tr('Type your list', 'लिस्ट लिखें'),
+                  InputWay.typeColor,
+                  'type',
+                ),
+              ])
+                Tooltip(
+                  message: label,
+                  child: InkResponse(
+                    radius: 24,
+                    onTap: () => context.push('/list-builder?mode=$mode'),
+                    child: SizedBox(
+                      width: 42,
+                      height: 50,
+                      child: Center(
+                        child: CircleAvatar(
+                          radius: 17,
+                          backgroundColor: color,
+                          child: Icon(
+                            icon,
+                            size: 20,
+                            color: Colors.white,
+                            semanticLabel: label,
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
-              ],
-              Icon(Icons.chevron_right_rounded, color: colors.primary),
+              const SizedBox(width: 6),
             ],
           ),
         ),
@@ -401,154 +385,292 @@ class _TodaysOffersShortcut extends StatelessWidget {
   }
 }
 
-class _NeighborhoodBanner extends StatelessWidget {
-  const _NeighborhoodBanner({required this.useHindi});
+class _AisleTiles extends ConsumerWidget {
+  const _AisleTiles({required this.aisles});
 
-  final bool useHindi;
+  final List<Aisle> aisles;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tr = ref.tr;
     final colors = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 18),
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [colors.primary, colors.primary.withValues(alpha: 0.82)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: colors.onPrimary.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    child: Text(
-                      'DELTA 1  ·  GREATER NOIDA',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: colors.onPrimary,
-                        fontWeight: FontWeight.w800,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final perRow = constraints.maxWidth > 640 ? 8 : 4;
+        const gap = 10.0;
+        final width = (constraints.maxWidth - gap * (perRow - 1)) / perRow;
+        return Wrap(
+          spacing: gap,
+          runSpacing: 12,
+          children: [
+            for (final aisle in aisles)
+              SizedBox(
+                width: width,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(18),
+                  onTap: () => context.go('/shops?aisle=${aisle.key}'),
+                  child: Column(
+                    children: [
+                      Container(
+                        height: 72,
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: colors.primaryContainer,
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: Image.asset(
+                          'assets/icons/${pictureForAisle(aisle.key)}.png',
+                          excludeFromSemantics: true,
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 5),
+                      Text(
+                        tr(aisle.english, aisle.hindi),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.labelSmall
+                            ?.copyWith(fontSize: 12.5, height: 1.2),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  localizedText(
-                    'Local essentials, close by',
-                    'पास में रोज़मर्रा का सामान',
-                    useHindi: useHindi,
-                  ),
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: colors.onPrimary,
-                    fontWeight: FontWeight.w800,
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _Heading extends StatelessWidget {
+  const _Heading({required this.title, this.action, this.onTap});
+
+  final String title;
+  final String? action;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 20, bottom: 8),
+    child: Row(
+      children: [
+        Expanded(
+          child: ConstrainedBox(
+            // As tall as the button, so every heading takes the same space.
+            constraints: const BoxConstraints(minHeight: 40),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                title,
+                style: Theme.of(context).textTheme.titleLarge
+                    ?.copyWith(fontSize: 19, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ),
+        ),
+        if (action != null) TextButton(onPressed: onTap, child: Text(action!)),
+      ],
+    ),
+  );
+}
+
+/// Shows how much of the list nearby shops have right now, and the price.
+class _SavedListCard extends ConsumerWidget {
+  const _SavedListCard({required this.list});
+
+  final SavedList list;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tr = ref.tr;
+    final colors = Theme.of(context).colorScheme;
+    final isPooja = savedListIconFor(list.name) == Icons.local_florist_rounded;
+    final comparison = ref
+        .watch(
+          shopComparisonProvider(
+            jsonEncode(list.items.map((item) => item.toPayload()).toList()),
+          ),
+        )
+        .valueOrNull;
+    final plan = comparison == null ? null : rankPlans(comparison).firstOrNull;
+    final count = list.items.length;
+    final status = comparison == null
+        ? null
+        : plan == null
+        ? tr('No shop has these now', 'अभी किसी दुकान पर नहीं')
+        : '${foundLabel(plan, tr)}\n${formatRupees(plan.totalPaise)}';
+    return Card(
+      child: InkWell(
+        onTap: () => context.push('/lists/${list.id}'),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: PictureCircle(
+                  picture: isPooja ? 'pooja' : 'kirana',
+                  background: isPooja ? Brand.yellow : Brand.mint,
+                  size: 60,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                list.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              Text(
+                tr('${list.items.length} items', '${list.items.length} सामान'),
+              ),
+              const Spacer(),
+              const SizedBox(height: 10),
+              if (status != null) ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: LinearProgressIndicator(
+                    value: (plan?.foundCount ?? 0) / count,
+                    minHeight: 9,
+                    color: isPooja ? Brand.orange : Brand.brightGreen,
+                    backgroundColor: colors.outlineVariant,
                   ),
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  localizedText(
-                    'Browse shops across Delta 1',
-                    'डेल्टा 1 की दुकानें देखें',
-                    useHindi: useHindi,
-                  ),
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: colors.onPrimary.withValues(alpha: 0.88),
-                  ),
-                ),
+                const SizedBox(height: 5),
+                Text(status, style: Theme.of(context).textTheme.labelSmall),
               ],
-            ),
+              const SizedBox(height: 10),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: () =>
+                    context.push('/matching', extra: _itemsOf(list)),
+                child: Text(tr('Order now', 'ऑर्डर करें')),
+              ),
+            ],
           ),
-          const SizedBox(width: 8),
-          Container(
-            width: 68,
-            height: 68,
-            decoration: BoxDecoration(
-              color: colors.onPrimary.withValues(alpha: 0.14),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              Icons.shopping_bag_rounded,
-              size: 38,
-              color: colors.onPrimary,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
-class _ListChoice extends StatelessWidget {
-  const _ListChoice({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    this.onTap,
-    this.active = false,
-  });
+List<ParsedListItem> _itemsOf(SavedList list) => [
+  for (final item in list.items)
+    ParsedListItem(
+      name: item.name,
+      normalizedName: item.name.toLowerCase(),
+      quantity: item.quantity,
+      unit: item.unit,
+      brandPreference: item.brandPreference,
+      allowSubstitution: item.allowSubstitution,
+    ),
+];
 
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback? onTap;
-  final bool active;
+class _NearbyShopCard extends ConsumerWidget {
+  const _NearbyShopCard({required this.shop});
+
+  final Shop shop;
 
   @override
-  Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme;
-    return Card(
-      color: active ? color.primaryContainer : color.surfaceContainerLow,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          child: Row(
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tr = ref.tr;
+    final useHindi = ref.watch(preferencesProvider).useHindi;
+    final colors = Theme.of(context).colorScheme;
+    final isOpen = isOpenAt(shop.openingTime, shop.closingTime, DateTime.now());
+    return SizedBox(
+      width: 218,
+      child: Card(
+        child: InkWell(
+          onTap: () => context.push('/shops/${shop.id}'),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: 52,
-                height: 52,
-                decoration: BoxDecoration(
-                  color: active
-                      ? color.onPrimaryContainer.withValues(alpha: 0.1)
-                      : color.secondaryContainer,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Icon(
-                  icon,
-                  size: 28,
-                  color: active
-                      ? color.onPrimaryContainer
-                      : color.onSecondaryContainer,
-                ),
+              Stack(
+                children: [
+                  ShopPhoto(shop: shop, height: 92),
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Material(
+                      color: colors.surface,
+                      shape: const CircleBorder(),
+                      child: FavouriteButton(shopId: shop.id),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 14),
-              Expanded(
+              Padding(
+                padding: const EdgeInsets.all(12),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: Theme.of(context).textTheme.titleMedium),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            shop.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                        if (shop.isApproved) ...[
+                          const SizedBox(width: 5),
+                          Icon(
+                            Icons.verified_rounded,
+                            size: 19,
+                            color: colors.primary,
+                            semanticLabel: tr('Approved shop', 'मंज़ूर दुकान'),
+                          ),
+                        ],
+                      ],
+                    ),
                     Text(
-                      subtitle,
+                      [
+                        categoryLabelFor(shop.category, useHindi: useHindi),
+                        if (shop.isSample) tr('Sample', 'नमूना'),
+                      ].join(' · '),
                       style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        InfoPill(
+                          icon: Icons.star_rounded,
+                          label: ratingLabel(shop.rating, useHindi: useHindi),
+                        ),
+                        InfoPill(
+                          icon: Icons.near_me_rounded,
+                          label: '${shop.distanceKm.toStringAsFixed(1)} km',
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      isOpen
+                          ? tr(
+                              'Open now · Till ${friendlyTime(shop.closingTime)}',
+                              'अभी खुली है · ${friendlyTime(shop.closingTime)} तक',
+                            )
+                          : tr(
+                              'Closed · Opens ${friendlyTime(shop.openingTime)}',
+                              'बंद है · ${friendlyTime(shop.openingTime)} पर खुलेगी',
+                            ),
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        color: isOpen ? colors.primary : colors.error,
+                      ),
                     ),
                   ],
                 ),
               ),
-              Icon(Icons.arrow_forward, color: color.onPrimaryContainer),
             ],
           ),
         ),
